@@ -10,10 +10,29 @@
 ;; ---------------------------------------------------------------------------
 ;; Message dispatch
 ;;
-;; CS -> SW protocol (per PRD §Message Protocol):
-;;   {:type "keybinds" :url "..."} -> [{keybind, templateName}]
-;;   {:type "activate" :template "..."} -> -- (SW initiates extraction)
+;; Two protocols share the same chrome.runtime.onMessage bus:
+;;
+;;   Content script -> SW (per PRD §Message Protocol):
+;;     {:type "keybinds" :url "..."}        -> [{keybind, templateName}]
+;;     {:type "activate" :template "..."}   -> -- (SW initiates extraction)
+;;
+;;   Popup -> SW:
+;;     {:type "import"   :edn  "..."}       -> {ok true} | {error :read|:schema}
+;;     {:type "export"}                     -> {edn "..."}
+;;     {:type "validate" :edn  "..."}       -> {ok true} | {error ...}
+;;     {:type "clear"}                      -> {ok true}
+;;     {:type "try"      :tab-id N :url U}  -> {url U :matches [...]}
 ;; ---------------------------------------------------------------------------
+
+(defn ^:private validate-result
+  "Build the JS reply object for a parse result coming out of config/parse."
+  [{:keys [ok error issues message]}]
+  (clj->js
+    (if ok
+      {:ok true}
+      {:error   error
+       :message message
+       :issues  (or issues [])})))
 
 (defn ^:private on-message
   [^js msg ^js sender send-response]
@@ -23,7 +42,6 @@
       (let [url (.-url msg)
             kbs (config/keybinds-for-url @config/state url)]
         (send-response (clj->js kbs))
-        ;; return false: synchronous response.
         false)
 
       "activate"
@@ -31,6 +49,40 @@
             template (.-template msg)]
         (pipeline/activate! tab-id template)
         false)
+
+      "import"
+      (let [edn-str (.-edn msg)
+            result  (config/import! edn-str)]
+        (send-response (validate-result result))
+        false)
+
+      "validate"
+      (let [edn-str (.-edn msg)
+            result  (config/parse edn-str)]
+        (send-response (validate-result result))
+        false)
+
+      "export"
+      (do (send-response #js {:edn (config/export)})
+          false)
+
+      "clear"
+      (do (-> js/chrome .-storage .-local (.remove "grimoire"))
+          (reset! config/state {:pages []})
+          (send-response #js {:ok true})
+          false)
+
+      "try"
+      (let [tab-id (.-tabId msg)
+            url    (.-url msg)]
+        (-> (pipeline/try-tab! tab-id url @config/state)
+            (.then (fn [data] (send-response data)))
+            (.catch (fn [err]
+                      (send-response
+                        #js {:error "internal"
+                             :message (str (or (some-> ^js err .-message) err))}))))
+        ;; return true: response will be sent asynchronously.
+        true)
 
       false)))
 

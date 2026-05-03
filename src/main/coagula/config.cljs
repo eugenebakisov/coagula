@@ -142,6 +142,15 @@
                (when (url-matcher/match? (:pattern page) url)
                  page)))))
 
+(defn pages-for-url
+  "Return *all* page-configs whose :pattern matches `url`, in declared
+   order. Used by the popup's Try-it to surface shadowed pages; the
+   runtime activation path still uses `page-for-url` (first match)."
+  [config url]
+  (->> (:pages config)
+       (filterv (fn [page]
+                  (url-matcher/match? (:pattern page) url)))))
+
 (defn keybinds-for-url
   "List of {:keybind ... :templateName ...} for the page matching `url`."
   [config url]

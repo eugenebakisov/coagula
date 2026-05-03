@@ -49,13 +49,20 @@
             (:source spec)   (assoc :type (name (:source spec)))))
         extractions))
 
+(defn ^:private results->extractions
+  "Re-key the {string -> value} map returned by the content script into
+   the {keyword -> value} shape templates consume, scoped to the page's
+   declared extractions."
+  [page results]
+  (into {}
+        (for [[k _] (:extractions page)]
+          [k (get results (name k))])))
+
 (defn handle-results
   "Pure: take extracted values + a page+template config and produce the
    side-effect descriptors that should be sent to the content script."
   [page template-cfg results]
-  (let [extractions (into {}
-                          (for [[k _] (:extractions page)]
-                            [k (get results (name k))]))
+  (let [extractions       (results->extractions page results)
         {:keys [ok error]} (template/render (:body template-cfg) extractions)]
     (if ok
       [{:type :clipboard :text ok}
@@ -64,6 +71,83 @@
         :text (str "Missing: "
                    (str/join ", " (map name (:missing error))))
         :variant :error}])))
+
+;; ---------------------------------------------------------------------------
+;; Try-it (popup driver)
+;;
+;; Same render path as activate!, but instead of producing clipboard +
+;; toast effects it returns a data structure for the popup to display.
+;; Cross-page shadowing on keybinds is computed here so the popup can
+;; show "this template will not fire because an earlier page already
+;; binds the keybind".
+;; ---------------------------------------------------------------------------
+
+(defn try-pages-data
+  "Pure: given a vector of matching pages (declared order) and a vector
+   of result-maps aligned to those pages, return the structure consumed
+   by the popup's Try-it pane.
+
+   Shape:
+     [{:pattern  \"...\"
+       :templates
+       [{:name     :review-request
+         :keybind  \"ctrl+shift+1\"
+         :shadowed false           ;; true if an earlier page bound this keybind
+         :ok       \"rendered\"}    ;; or
+         :error    {:missing #{...}}}}]"
+  [pages results-per-page]
+  (let [seen-keybinds (atom #{})]
+    (->> pages
+         (map-indexed
+           (fn [idx page]
+             (let [results     (nth results-per-page idx {})
+                   extractions (results->extractions page results)]
+               {:pattern (:pattern page)
+                :templates
+                (mapv
+                  (fn [t]
+                    (let [kb        (:keybind t)
+                          shadowed? (contains? @seen-keybinds kb)
+                          rendered  (template/render (:body t) extractions)]
+                      (swap! seen-keybinds conj kb)
+                      (merge {:name     (:name t)
+                              :keybind  kb
+                              :shadowed shadowed?}
+                             rendered)))
+                  (:templates page))})))
+         vec)))
+
+(defn ^:private extract-from-tab!
+  "Send one extract message per page in parallel; resolve to a JS array
+   of `results` objects aligned with `pages`."
+  [tab-id pages]
+  (js/Promise.all
+    (into-array
+      (map (fn [page]
+             (js/Promise.
+               (fn [resolve _reject]
+                 (send-to-tab!
+                   tab-id
+                   {:type      :extract
+                    :selectors (extraction-descriptors (:extractions page))}
+                   (fn [resp]
+                     (resolve (or (some-> ^js resp .-results) #js {})))))))
+           pages))))
+
+(defn try-tab!
+  "Promise-returning entry point used by the SW's `try` message handler.
+   `tab-id` and `url` are supplied by the popup (which got them from
+   chrome.tabs.query)."
+  [tab-id url config]
+  (let [pages (config/pages-for-url config url)]
+    (if (empty? pages)
+      (js/Promise.resolve (clj->js {:url url :matches []}))
+      (-> (extract-from-tab! tab-id pages)
+          (.then (fn [^js results-array]
+                   (let [results (mapv #(js->clj % :keywordize-keys false)
+                                       (array-seq results-array))
+                         data    (try-pages-data pages results)]
+                     (clj->js {:url url :matches data}))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Side-effecting entry point used by the SW

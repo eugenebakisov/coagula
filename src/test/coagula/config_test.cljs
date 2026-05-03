@@ -56,3 +56,24 @@
 (deftest keybinds-for-non-matching-url
   (testing "URL matching no pattern yields nil/empty"
     (is (nil? (config/keybinds-for-url sample "https://other.com/")))))
+
+(def ^:private multi-match-config
+  {:pages
+   [{:pattern "https://example.com/*"
+     :extractions {:title {:selector "h1"}}
+     :templates [{:name :a :keybind "ctrl+shift+1" :body "first"}]}
+    {:pattern "https://**"
+     :extractions {:title {:selector "h2"}}
+     :templates [{:name :b :keybind "ctrl+shift+2" :body "second"}]}
+    {:pattern "https://other.com/*"
+     :extractions {:title {:selector "h1"}}
+     :templates [{:name :c :keybind "ctrl+shift+3" :body "third"}]}]})
+
+(deftest pages-for-url-returns-all-matches-in-order
+  (let [pages (config/pages-for-url multi-match-config "https://example.com/foo")]
+    (is (= 2 (count pages)))
+    (is (= "https://example.com/*" (:pattern (first pages))))
+    (is (= "https://**"             (:pattern (second pages))))))
+
+(deftest pages-for-url-empty-when-no-match
+  (is (= [] (config/pages-for-url multi-match-config "ftp://nope/"))))
