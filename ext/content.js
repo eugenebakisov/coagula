@@ -52,21 +52,37 @@
 
   // ---- SW -> CS request handlers ----------------------------------------
 
-  // {type: "extract", selectors: [{name, type, val, multi}]}
+  // Project a single DOM element via the take descriptor.
+  //   ["text"]            -> el.textContent.trim()
+  //   ["html"]            -> el.innerHTML
+  //   ["attr", "name"]    -> el.getAttribute("name")  (literal markup value)
+  //   ["prop", "name"]    -> el[name]                 (resolved JS property)
+  function projectElement(el, take) {
+    if (!el) return null;
+    const tag = take && take[0];
+    switch (tag) {
+      case "html":  return el.innerHTML;
+      case "attr":  return el.getAttribute(take[1]);
+      case "prop":  return el[take[1]];
+      case "text":
+      default:      return el.textContent.trim();
+    }
+  }
+
+  // {type: "extract", selectors: [{name, type, val, multi, take}]}
   //   -> {results: {name: value}}
   function handleExtract(msg, sendResponse) {
     const out = {};
-    for (const { name, type, val, multi } of msg.selectors) {
+    for (const { name, type, val, multi, take } of msg.selectors) {
       try {
         if (type === "current-url") {
           out[name] = location.href;
         } else if (type === "selector") {
           if (multi) {
             out[name] = Array.from(document.querySelectorAll(val))
-              .map(el => el.textContent.trim());
+              .map(el => projectElement(el, take));
           } else {
-            const el = document.querySelector(val);
-            out[name] = el ? el.textContent.trim() : null;
+            out[name] = projectElement(document.querySelector(val), take);
           }
         }
       } catch (e) {

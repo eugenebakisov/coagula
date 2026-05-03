@@ -30,3 +30,43 @@
       (let [text (:text (first msgs))]
         (is (re-find #"title" text))
         (is (re-find #"url"   text))))))
+
+;; ---------------------------------------------------------------------------
+;; extraction-descriptors -- the wire format sent to the content script
+;; ---------------------------------------------------------------------------
+
+(defn ^:private descriptor-for [extractions name]
+  (->> (p/extraction-descriptors extractions)
+       (some #(when (= (:name %) (clojure.core/name name)) %))))
+
+(deftest descriptor-default-take-is-text
+  (is (= ["text"]
+         (:take (descriptor-for {:title {:selector "h1"}} :title)))))
+
+(deftest descriptor-take-html
+  (is (= ["html"]
+         (:take (descriptor-for {:body {:selector ".body" :take :html}} :body)))))
+
+(deftest descriptor-take-attr
+  (is (= ["attr" "href"]
+         (:take (descriptor-for
+                  {:link {:selector "a" :take [:attr "href"]}}
+                  :link)))))
+
+(deftest descriptor-take-prop
+  (is (= ["prop" "href"]
+         (:take (descriptor-for
+                  {:link {:selector "a" :take [:prop "href"]}}
+                  :link)))))
+
+(deftest descriptor-multi-flag
+  (let [d (descriptor-for
+            {:names {:selector ".name" :multi true :take [:prop "textContent"]}}
+            :names)]
+    (is (true? (:multi d)))
+    (is (= ["prop" "textContent"] (:take d)))))
+
+(deftest descriptor-source-extraction-has-no-take
+  (let [d (descriptor-for {:url {:source :current-url}} :url)]
+    (is (= "current-url" (:type d)))
+    (is (nil? (:take d)))))

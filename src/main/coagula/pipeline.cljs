@@ -19,13 +19,33 @@
   [tab-id msg cb]
   (-> js/chrome .-tabs (.sendMessage tab-id (clj->js msg) cb)))
 
-(defn ^:private extraction-descriptors
+(defn ^:private projection->wire
+  "Normalize the user's :take into the canonical [tag, name?] tuple the
+   content script consumes.
+
+     :text                -> [\"text\"]
+     :html                -> [\"html\"]
+     [:attr \"href\"]     -> [\"attr\" \"href\"]
+     [:prop \"href\"]     -> [\"prop\" \"href\"]
+     nil                  -> [\"text\"]"
+  [proj]
+  (cond
+    (nil? proj)        ["text"]
+    (keyword? proj)    [(name proj)]
+    (sequential? proj) [(name (first proj)) (second proj)]
+    :else              ["text"]))
+
+(defn extraction-descriptors
+  "Compile the page's :extractions map into the descriptor list sent to
+   the content script. Public so tests can pin the wire shape without
+   mocking chrome.*"
   [extractions]
   (mapv (fn [[k spec]]
           (cond-> {:name (name k)}
-            (:selector spec) (assoc :type "selector"
-                                    :val  (:selector spec)
-                                    :multi (boolean (:multi spec)))
+            (:selector spec) (assoc :type  "selector"
+                                    :val   (:selector spec)
+                                    :multi (boolean (:multi spec))
+                                    :take  (projection->wire (:take spec)))
             (:source spec)   (assoc :type (name (:source spec)))))
         extractions))
 
