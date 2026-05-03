@@ -28,7 +28,7 @@
   "src/test"]
 
  :dependencies
- []
+ [[metosin/malli "0.20.1"]]
 
  :nrepl
  {:port 9000}

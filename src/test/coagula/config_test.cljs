@@ -15,13 +15,35 @@
     (is (nil? error))
     (is (= sample ok))))
 
-(deftest parse-malformed
+(deftest parse-malformed-edn-classified-as-read
   (let [{:keys [error]} (config/parse "{not edn")]
-    (is (some? error))))
+    (is (= :read error))))
 
-(deftest parse-wrong-shape
-  (let [{:keys [error]} (config/parse (pr-str {:not-pages []}))]
-    (is (some? error))))
+(deftest parse-wrong-top-level-shape-classified-as-schema
+  (testing "missing :pages"
+    (let [{:keys [error issues message]} (config/parse (pr-str {:not-pages []}))]
+      (is (= :schema error))
+      (is (seq issues))
+      (is (string? message)))))
+
+(deftest parse-typo-in-key-rejected-by-closed-map
+  (testing "templats (sic) at page level"
+    (let [bad (assoc-in sample [:pages 0 :templats] [])
+          {:keys [error issues]} (config/parse (pr-str bad))]
+      (is (= :schema error))
+      (is (some #(re-find #"templats" (:path %)) issues)))))
+
+(deftest parse-template-missing-required-key
+  (let [bad (update-in sample [:pages 0 :templates 0] dissoc :keybind)
+        {:keys [error issues]} (config/parse (pr-str bad))]
+    (is (= :schema error))
+    (is (some #(re-find #"keybind" (:path %)) issues))))
+
+(deftest parse-extraction-bad-projection
+  (testing "scalar in :take where projection expected"
+    (let [bad (assoc-in sample [:pages 0 :extractions :title :take] :nope)
+          {:keys [error]} (config/parse (pr-str bad))]
+      (is (= :schema error)))))
 
 (deftest serialize-roundtrips
   (let [{:keys [ok]} (config/parse (config/serialize sample))]

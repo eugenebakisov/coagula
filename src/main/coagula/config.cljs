@@ -2,9 +2,10 @@
   "Config Manager (per PRD §Modules.3).
 
    Reads/writes `grimoire.edn` to/from chrome.storage.local, parses EDN,
-   exposes keybind lookup keyed by URL. Cached in an atom; reloaded on
-   import."
-  (:require [cljs.reader :as edn]
+   validates with coagula.schema, exposes keybind lookup keyed by URL.
+   Cached in an atom; reloaded on import."
+  (:require [cljs.reader        :as edn]
+            [coagula.schema     :as schema]
             [coagula.url-matcher :as url-matcher]))
 
 (defonce state
@@ -35,15 +36,31 @@
 
 (defn parse
   "Parse an EDN string into a config map.
-   Returns {:ok config} or {:error msg}."
+
+   Returns one of:
+     {:ok config}                                    -- well-formed and valid
+     {:error :read   :message msg}                   -- EDN parse failed
+     {:error :schema :issues [{:path :message}...]   -- schema violations
+                     :message human-readable-summary}"
   [edn-str]
-  (try
-    (let [parsed (edn/read-string edn-str)]
-      (if (and (map? parsed) (vector? (:pages parsed)))
-        {:ok parsed}
-        {:error "config must be a map with :pages vector"}))
-    (catch :default e
-      {:error (str "EDN parse error: " (.-message e))})))
+  (let [parsed-or-err
+        (try
+          [::ok (edn/read-string edn-str)]
+          (catch :default e
+            [::read-error (.-message e)]))]
+    (cond
+      (= ::read-error (first parsed-or-err))
+      {:error   :read
+       :message (str "EDN parse error: " (second parsed-or-err))}
+
+      :else
+      (let [parsed (second parsed-or-err)]
+        (if (schema/valid? parsed)
+          {:ok parsed}
+          {:error   :schema
+           :issues  (schema/humanize parsed)
+           :message (or (schema/humanize-as-string parsed)
+                        "config does not match schema")})))))
 
 (defn serialize
   "Pretty-print a config map back to EDN."
@@ -60,23 +77,25 @@
   (-> (read-storage)
       (.then (fn [edn-str]
                (when edn-str
-                 (let [{:keys [ok error]} (parse edn-str)]
+                 (let [{:keys [ok message]} (parse edn-str)]
                    (cond
-                     ok    (reset! state ok)
-                     error (js/console.warn "[coagula] config load error:" error))))))))
+                     ok      (reset! state ok)
+                     message (js/console.warn
+                               "[coagula] config load rejected:\n"
+                               message))))))))
 
 (defn import!
   "Validate `edn-str`, persist, and update cache.
-   Returns {:ok config} or {:error msg}.
 
-   Always logs on failure -- callers may discard the return value but a
-   rejected import must never be silent."
+   Returns the same shape as `parse`. Always logs on failure -- callers
+   may discard the return value but a rejected import must never be
+   silent."
   [edn-str]
-  (let [{:keys [ok error] :as result} (parse edn-str)]
+  (let [{:keys [ok message] :as result} (parse edn-str)]
     (cond
-      ok    (do (write-storage edn-str)
-                (reset! state ok))
-      error (js/console.warn "[coagula] import rejected:" error))
+      ok      (do (write-storage edn-str)
+                  (reset! state ok))
+      message (js/console.warn "[coagula] import rejected:\n" message))
     result))
 
 (defn ^:private on-storage-change
@@ -95,13 +114,13 @@
         (js/console.info "[coagula] grimoire cleared from storage")
 
         :else
-        (let [{:keys [ok error]} (parse new-val)]
+        (let [{:keys [ok message]} (parse new-val)]
           (cond
-            ok    (do (reset! state ok)
-                      (js/console.log "[coagula] grimoire reloaded from storage"))
-            error (js/console.warn
-                    "[coagula] storage update rejected, keeping previous config:"
-                    error)))))))
+            ok      (do (reset! state ok)
+                        (js/console.log "[coagula] grimoire reloaded from storage"))
+            message (js/console.warn
+                      "[coagula] storage update rejected, keeping previous config:\n"
+                      message)))))))
 
 (defn watch-storage!
   "Install the storage.onChanged listener. Idempotent-ish -- safe to call
