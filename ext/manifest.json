@@ -17,6 +17,10 @@
     "service_worker": "js/sw.js",
     "type": "module"
   },
+  "action": {
+    "default_title": "Coagula -- edit grimoire",
+    "default_popup": "popup.html"
+  },
   "content_scripts": [
     {
       "matches": ["http://*/*", "https://*/*"],

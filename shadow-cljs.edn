@@ -28,7 +28,8 @@
   "src/test"]
 
  :dependencies
- [[metosin/malli "0.20.1"]]
+ [[metosin/malli      "0.20.1"]
+  [no.cjohansen/replicant "2025.12.1"]]
 
  :nrepl
  {:port 9000}
@@ -37,17 +38,19 @@
  {9630 "dev"}
 
  :builds
- {:ext
-  {:target           :esm
-   :output-dir       "ext/js"
-   :runtime          :custom
-   :js-options       {:js-provider :import}
-   :modules
-   {:shared {:entries []}
-    :sw     {:init-fn    coagula.sw/init
-             :depends-on #{:shared}}}
-   :devtools         {:enabled false}
-   :compiler-options {:source-map true}}
+  {:ext
+   {:target           :esm
+    :output-dir       "ext/js"
+    :runtime          :custom
+    :js-options       {:js-provider :import}
+    :modules
+    {:shared {:entries []}
+     :sw     {:init-fn    coagula.sw/init
+              :depends-on #{:shared}}
+     :popup  {:init-fn    coagula.popup/init
+              :depends-on #{:shared}}}
+    :devtools         {:enabled false}
+    :compiler-options {:source-map true}}
 
   :dev
   {:target     :browser
