@@ -1,6 +1,6 @@
 ;; shadow-cljs configuration for Coagula.
 ;;
-;; Four build targets:
+;; Three build targets:
 ;;
 ;;   :ext      -- production Chrome MV3 extension. Compiles to ext/js/.
 ;;                :runtime :custom because MV3 service-worker CSP forbids
