@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Coagula -- dev harness</title>
+    <style>
+      body {
+        font-family: system-ui, -apple-system, sans-serif;
+        max-width: 720px;
+        margin: 2rem auto;
+        padding: 0 1rem;
+        line-height: 1.5;
+        color: #2c2c2c;
+      }
+      code, pre {
+        background: #f4f4f4;
+        padding: 0.1em 0.3em;
+        border-radius: 3px;
+      }
+      pre { padding: 0.75em; overflow-x: auto; }
+      h1 { margin-bottom: 0; }
+      .sigil { font-size: 2rem; }
+    </style>
+  </head>
+  <body>
+    <h1><span class="sigil">&#x2697;</span> Coagula dev harness</h1>
+    <p>
+      The service-worker logic is running in this tab on top of in-memory
+      <code>chrome.*</code> mocks. Open DevTools and use your editor's
+      shadow-cljs REPL to drive it.
+    </p>
+    <h3>Try in the REPL</h3>
+    <pre>(require '[coagula.chrome-mocks :as m])
+(require '[coagula.config :as config])
+
+;; load a config
+(config/import! (pr-str
+  '{:pages
+    [{:pattern "https://example.com/*"
+      :extractions {:title {:selector "h1"}}
+      :templates [{:name :greet :keybind "ctrl+shift+1"
+                   :body "Hello {{title}}"}]}]}))
+
+;; ask "what keybinds for this URL?" the way the content script would
+(.then (m/dispatch! {:type "keybinds" :url "https://example.com/x"})
+       js/console.log)
+</pre>
+    <script src="/js/main.js"></script>
+  </body>
+</html>

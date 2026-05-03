@@ -1,14 +1,31 @@
+# Build outputs
+/ext/js/
+/dev/js/
+/out/
+/target/
+/checkouts/
+
+# Tooling caches
+/.shadow-cljs/
+/.cpcache/
+/.lsp/.cache/
+/.clj-kondo/.cache/
+/node_modules/
+
+# Java/Clojure artefacts
 pom.xml
 pom.xml.asc
 *.jar
 *.class
 /lib/
 /classes/
-/target/
-/checkouts/
+
+# REPL/dev state
 .lein-deps-sum
 .lein-repl-history
 .lein-plugins/
 .lein-failures
 .nrepl-port
-.cpcache/
+
+# OS junk
+.DS_Store

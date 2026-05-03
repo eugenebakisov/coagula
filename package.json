@@ -1,0 +1,20 @@
+{
+  "name": "coagula",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Chrome extension that dissolves web pages into messages.",
+  "license": "MIT",
+  "scripts": {
+    "watch": "shadow-cljs watch ext dev",
+    "watch:ext": "shadow-cljs watch ext",
+    "watch:dev": "shadow-cljs watch dev",
+    "release": "shadow-cljs release ext",
+    "test": "shadow-cljs compile test && node out/test.js",
+    "test:watch": "shadow-cljs watch test",
+    "server": "shadow-cljs server",
+    "clean": "rm -rf ext/js dev/js out .shadow-cljs"
+  },
+  "devDependencies": {
+    "shadow-cljs": "2.28.18"
+  }
+}

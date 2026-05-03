@@ -1,0 +1,67 @@
+;; shadow-cljs configuration for Coagula.
+;;
+;; Three build targets:
+;;
+;;   :ext   -- production Chrome MV3 extension. Compiles to ext/js/.
+;;             :runtime :custom because MV3 service-worker CSP forbids eval(),
+;;             so no auto-injected REPL/devtools client. Hot reload (file
+;;             watch -> module re-fetch) still works because it does not
+;;             require eval.
+;;
+;;   :dev   -- browser-tab harness for interactive development. The same
+;;             coagula.* source namespaces run inside dev/index.html with a
+;;             chrome.* API mock layer. Because the page has normal web
+;;             CSP, eval() works and shadow-cljs gives us a full REPL.
+;;
+;;   :test  -- node-test runner for unit tests.
+;;
+;; Typical workflow:
+;;   npx shadow-cljs watch ext dev
+;;   ; in editor: connect to nREPL, then (shadow/repl :dev)
+;;   ; open http://localhost:9630 -- REPL forms eval there
+;;   ; load ext/ as unpacked extension to verify integration
+;;
+{:source-paths
+ ["src/main"
+  "src/dev"
+  "src/test"]
+
+ :dependencies
+ []
+
+ :nrepl
+ {:port 9000}
+
+ :dev-http
+ {9630 "dev"}
+
+ :builds
+ {:ext
+  {:target           :esm
+   :output-dir       "ext/js"
+   :runtime          :custom
+   :js-options       {:js-provider :import}
+   :modules
+   {:shared {:entries []}
+    :sw     {:init-fn    coagula.sw/init
+             :depends-on #{:shared}}}
+   :devtools         {:enabled false}
+   :compiler-options {:source-map true}}
+
+  :dev
+  {:target     :browser
+   :output-dir "dev/js"
+   :asset-path "/js"
+   :modules
+   {:main {:init-fn coagula.dev-entry/init}}
+   :devtools   {:http-root         "dev"
+                :http-port         9630
+                :preloads          [coagula.chrome-mocks]
+                :watch-dir         "dev"
+                :reload-strategy   :full}}
+
+  :test
+  {:target     :node-test
+   :output-to  "out/test.js"
+   :ns-regexp  "-test$"
+   :autorun    true}}}

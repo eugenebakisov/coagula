@@ -1,0 +1,7 @@
+{:lint-as
+ {shadow.cljs.modern/js-await clojure.core/let}
+
+ :linters
+ {:unresolved-symbol  {:exclude [(cljs.test/is)]}
+  :unused-namespace   {:level :warning}
+  :unused-referred-var {:level :warning}}}
