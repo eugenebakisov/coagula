@@ -1,19 +1,20 @@
 ;; shadow-cljs configuration for Coagula.
 ;;
-;; Three build targets:
+;; Four build targets:
 ;;
-;;   :ext   -- production Chrome MV3 extension. Compiles to ext/js/.
-;;             :runtime :custom because MV3 service-worker CSP forbids eval(),
-;;             so no auto-injected REPL/devtools client. Hot reload (file
-;;             watch -> module re-fetch) still works because it does not
-;;             require eval.
+;;   :ext      -- production Chrome MV3 extension. Compiles to ext/js/.
+;;                :runtime :custom because MV3 service-worker CSP forbids
+;;                eval(), so no auto-injected REPL/devtools client. Hot
+;;                reload (file watch -> module re-fetch) still works
+;;                because it does not require eval.
 ;;
-;;   :dev   -- browser-tab harness for interactive development. The same
-;;             coagula.* source namespaces run inside dev/index.html with a
-;;             chrome.* API mock layer. Because the page has normal web
-;;             CSP, eval() works and shadow-cljs gives us a full REPL.
+;;   :dev      -- browser-tab harness for interactive development. The
+;;                same coagula.* source namespaces run inside
+;;                dev/index.html with a chrome.* API mock layer. Because
+;;                the page has normal web CSP, eval() works and
+;;                shadow-cljs gives us a full REPL.
 ;;
-;;   :test  -- node-test runner for unit tests.
+;;   :test     -- node-test runner for unit tests.
 ;;
 ;; Typical workflow:
 ;;   npx shadow-cljs watch ext dev

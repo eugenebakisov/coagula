@@ -7,12 +7,13 @@
   "scripts": {
     "watch": "shadow-cljs watch ext dev",
     "watch:ext": "shadow-cljs watch ext",
+    "watch:mv2": "shadow-cljs watch ext-mv2",
     "watch:dev": "shadow-cljs watch dev",
     "release": "shadow-cljs release ext",
     "test": "shadow-cljs compile test && node out/test.js",
     "test:watch": "shadow-cljs watch test",
     "server": "shadow-cljs server",
-    "clean": "rm -rf ext/js dev/js out .shadow-cljs"
+    "clean": "rm -rf ext/js ext-mv2/js dev/js out .shadow-cljs"
   },
   "devDependencies": {
     "shadow-cljs": "2.28.18"

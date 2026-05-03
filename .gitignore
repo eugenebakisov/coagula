@@ -1,5 +1,6 @@
 # Build outputs
 /ext/js/
+/ext-mv2/js/
 /dev/js/
 /out/
 /target/

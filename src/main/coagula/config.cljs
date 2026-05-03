@@ -67,13 +67,48 @@
 
 (defn import!
   "Validate `edn-str`, persist, and update cache.
-   Returns {:ok config} or {:error msg}."
+   Returns {:ok config} or {:error msg}.
+
+   Always logs on failure -- callers may discard the return value but a
+   rejected import must never be silent."
   [edn-str]
   (let [{:keys [ok error] :as result} (parse edn-str)]
-    (when ok
-      (write-storage edn-str)
-      (reset! state ok))
+    (cond
+      ok    (do (write-storage edn-str)
+                (reset! state ok))
+      error (js/console.warn "[coagula] import rejected:" error))
     result))
+
+(defn ^:private on-storage-change
+  "Refresh the cached config when storage.local.grimoire changes from any
+   source (devtools paste, future popup, chrome sync, ...).
+
+   Logs and keeps the previous cached config on parse failure -- a bad
+   write from another source must not silently leave the SW running with
+   no config."
+  [^js changes ^js area]
+  (when (and (= area "local")
+             (some? (aget changes storage-key)))
+    (let [new-val (some-> changes (aget storage-key) .-newValue)]
+      (cond
+        (nil? new-val)
+        (js/console.info "[coagula] grimoire cleared from storage")
+
+        :else
+        (let [{:keys [ok error]} (parse new-val)]
+          (cond
+            ok    (do (reset! state ok)
+                      (js/console.log "[coagula] grimoire reloaded from storage"))
+            error (js/console.warn
+                    "[coagula] storage update rejected, keeping previous config:"
+                    error)))))))
+
+(defn watch-storage!
+  "Install the storage.onChanged listener. Idempotent-ish -- safe to call
+   from sw/init since chrome dedupes by reference and we always pass the
+   same fn."
+  []
+  (-> js/chrome .-storage .-onChanged (.addListener on-storage-change)))
 
 (defn export
   "Serialize the current cached config."
