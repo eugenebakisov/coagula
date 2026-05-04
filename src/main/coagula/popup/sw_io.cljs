@@ -19,16 +19,14 @@
                                 (resolve (js->clj resp :keywordize-keys true)))))))
         (catch :default e (reject e))))))
 
-(defn export!  [] (send! {:type "export"}))
-(defn validate! [edn] (send! {:type "validate" :edn edn}))
+(defn export!   []    (send! {:type "export"}))
 (defn import!   [edn] (send! {:type "import"   :edn edn}))
-(defn clear!    []    (send! {:type "clear"}))
 
 (defn try!
   "Run Try-it for the active tab. Caller supplies tab-id and url; the
    popup gets these from chrome.tabs.query."
-  [tab-id url]
-  (send! {:type "try" :tabId tab-id :url url}))
+  [tab-id url config]
+  (send! {:type "try" :tabId tab-id :url url :config config}))
 
 (defn active-tab!
   "Promise resolving to {:id N :url \"...\"} for the active tab in the

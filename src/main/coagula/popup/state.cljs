@@ -18,27 +18,18 @@
 (def initial
   {:tab           nil
    :applied       ""
-   :draft         ""
-   :validation    {:status :pending}
+   :config        ""
+   :validation    {:status :ok}
    :preview       {:status :idle :matches []}
    :auto-preview? false})
 
 (defn dirty?
-  [{:keys [draft applied]}]
-  (not= draft applied))
-
-(defn applyable?
-  [{:keys [validation] :as state}]
-  (and (= :ok (:status validation))
-       (dirty? state)))
+  [{:keys [config applied]}]
+  (not= config applied))
 
 (defn set-tab     [s tab]     (assoc s :tab tab))
 (defn set-applied [s edn-str] (assoc s :applied edn-str))
-(defn set-draft   [s edn-str] (assoc s :draft   edn-str))
-
-(defn rollback
-  [s]
-  (assoc s :draft (:applied s)))
+(defn set-config  [s edn-str] (assoc s :config  edn-str))
 
 (defn merge-validation
   "Translate an SW reply for `import|validate` into the popup's

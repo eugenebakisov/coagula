@@ -36,6 +36,7 @@
 
 (defn ^:private on-message
   [^js msg ^js sender send-response]
+  (js/console.log "received message: " msg)
   (let [type (some-> msg .-type)]
     (case type
       "keybinds"
@@ -63,7 +64,7 @@
         false)
 
       "export"
-      (do (send-response #js {:edn (config/export)})
+      (do (send-response (config/export))
           false)
 
       "clear"
@@ -74,13 +75,19 @@
 
       "try"
       (let [tab-id (.-tabId msg)
-            url    (.-url msg)]
-        (-> (pipeline/try-tab! tab-id url @config/state)
-            (.then (fn [data] (send-response data)))
-            (.catch (fn [err]
-                      (send-response
-                        #js {:error "internal"
-                             :message (str (or (some-> ^js err .-message) err))}))))
+            url    (.-url msg)
+            {:keys [error] config :ok} (config/parse (.-config msg))]
+        (if error
+          (send-response #js {:error error
+                              :message "error parsing config"})
+          (-> (pipeline/try-tab! tab-id url config)
+              (.then (fn [data] 
+                       (js/console.log data)
+                       (send-response data)))
+              (.catch (fn [err]
+                        (send-response
+                         #js {:error "internal"
+                              :message (str (or (some-> ^js err .-message) err))})))))
         ;; return true: response will be sent asynchronously.
         true)
 

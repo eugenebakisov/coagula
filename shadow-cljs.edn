@@ -57,7 +57,7 @@
    :output-dir "dev/js"
    :asset-path "/js"
    :modules
-   {:main {:init-fn coagula.dev-entry/init}}
+   {:main {:init-fn coagula.popup/init}}
    :devtools   {:http-root         "dev"
                 :http-port         9630
                 :preloads          [coagula.chrome-mocks]

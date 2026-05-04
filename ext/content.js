@@ -6,8 +6,8 @@
 //   * Kept tiny. All real logic lives in the service worker.
 //
 // Responsibilities:
-//   1. On document_idle, ask the SW which keybinds (if any) apply to this URL.
-//   2. Register keyup listeners for the returned keybinds.
+//   1. On document_start, poll for URL changes (SPA navigation).
+//   2. Register keyup listeners for keybinds that apply to this URL.
 //   3. On match, ask the SW to activate the named template.
 //   4. Service the SW's follow-up requests: extract / clipboard / toast.
 
@@ -18,8 +18,8 @@
 
   // ---- Keybind registration ---------------------------------------------
 
-  // keybind string -> templateName, e.g. "ctrl+shift+1" -> "review-request"
   const bindings = new Map();
+  let keyListenerActive = false;
 
   function keybindOf(event) {
     const parts = [];
@@ -40,23 +40,29 @@
   }
 
   async function registerKeybinds() {
+    bindings.clear();
     const resp = await SW.sendMessage({ type: "keybinds", url: location.href });
-    if (!resp || !Array.isArray(resp)) return;
+    if (!resp || !Array.isArray(resp)) {
+      if (keyListenerActive) {
+        window.removeEventListener("keyup", onKey, true);
+        keyListenerActive = false;
+      }
+      return;
+    }
     for (const { keybind, templateName } of resp) {
       bindings.set(keybind, templateName);
     }
-    if (bindings.size > 0) {
+    if (bindings.size > 0 && !keyListenerActive) {
       window.addEventListener("keyup", onKey, true);
+      keyListenerActive = true;
+    } else if (bindings.size === 0 && keyListenerActive) {
+      window.removeEventListener("keyup", onKey, true);
+      keyListenerActive = false;
     }
   }
 
   // ---- SW -> CS request handlers ----------------------------------------
 
-  // Project a single DOM element via the take descriptor.
-  //   ["text"]            -> el.textContent.trim()
-  //   ["html"]            -> el.innerHTML
-  //   ["attr", "name"]    -> el.getAttribute("name")  (literal markup value)
-  //   ["prop", "name"]    -> el[name]                 (resolved JS property)
   function projectElement(el, take) {
     if (!el) return null;
     const tag = take && take[0];
@@ -69,8 +75,6 @@
     }
   }
 
-  // {type: "extract", selectors: [{name, type, val, multi, take}]}
-  //   -> {results: {name: value}}
   function handleExtract(msg, sendResponse) {
     const out = {};
     for (const { name, type, val, multi, take } of msg.selectors) {
@@ -92,7 +96,6 @@
     sendResponse({ results: out });
   }
 
-  // {type: "clipboard", text: "..."}
   async function handleClipboard(msg) {
     try {
       await navigator.clipboard.writeText(msg.text);
@@ -101,7 +104,6 @@
     }
   }
 
-  // {type: "toast", text, variant}
   function showToast(text, variant) {
     const el = document.createElement("div");
     el.textContent = text;
@@ -123,29 +125,46 @@
     setTimeout(() => el.remove(), 2000);
   }
 
-  function handleToast(msg) {
-    showToast(msg.text, msg.variant);
-  }
-
   SW.onMessage.addListener((msg, _sender, sendResponse) => {
     switch (msg && msg.type) {
-      case "extract":
-        handleExtract(msg, sendResponse);
-        return true; // async response
-      case "clipboard":
-        handleClipboard(msg);
-        return false;
-      case "toast":
-        handleToast(msg);
-        return false;
-      default:
-        return false;
+      case "extract":   handleExtract(msg, sendResponse); return true;
+      case "clipboard": handleClipboard(msg);             return false;
+      case "toast":     showToast(msg.text, msg.variant); return false;
+      default:                                            return false;
     }
   });
 
-  // ---- Boot --------------------------------------------------------------
+  // ---- URL change via polling -------------------------------------------
 
-  registerKeybinds().catch(err => {
-    console.warn("[coagula] keybind registration failed:", err);
+  function onUrlChange(callback) {
+    let currentUrl = location.href;
+
+    function check() {
+      const next = location.href;
+      if (next !== currentUrl) {
+        currentUrl = next;
+        callback(next);
+      }
+    }
+
+    // Instant response for hash changes and back/forward
+    window.addEventListener("popstate",   check);
+    window.addEventListener("hashchange", check);
+
+    // Catch pushState/replaceState SPA navigation
+    setInterval(check, 500);
+  }
+
+  // ---- Boot -------------------------------------------------------------
+
+  onUrlChange((newUrl) => {
+    registerKeybinds().catch(err =>
+      console.warn("[coagula] keybind re-registration failed:", err)
+    );
   });
+
+  registerKeybinds().catch(err =>
+    console.warn("[coagula] keybind registration failed:", err)
+  );
+
 })();
