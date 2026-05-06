@@ -51,6 +51,12 @@
         (pipeline/activate! tab-id flow-name)
         false)
 
+      "run-flow"
+      (let [tab-id (.-tabId msg)
+            flow-name (.-flow msg)]
+        (pipeline/activate! tab-id flow-name)
+        false)
+
       "import"
       (let [edn-str (.-edn msg)
             result  (config/import! edn-str)]

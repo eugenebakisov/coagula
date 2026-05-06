@@ -28,6 +28,11 @@
   [tab-id url config]
   (send! {:type "try" :tabId tab-id :url url :config config}))
 
+(defn run-flow!
+  "Trigger a flow for a specific tab."
+  [tab-id flow-name]
+  (send! {:type "run-flow" :tabId tab-id :flow (name flow-name)}))
+
 (defn active-tab!
   "Promise resolving to {:id N :url \"...\"} for the active tab in the
    current window, or nil if none accessible."

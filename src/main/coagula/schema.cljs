@@ -62,8 +62,11 @@
     [:css :string]]])
 
 (def Trigger
-  [:map {:closed true}
-   [:keybind :string]])
+  [:or
+   [:map {:closed true}
+    [:keybind :string]]
+   [:map {:closed true}
+    [:manual :boolean]]])
 
 (def Flow
   [:map {:closed true}

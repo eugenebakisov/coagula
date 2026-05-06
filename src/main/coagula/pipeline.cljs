@@ -135,18 +135,29 @@
         
         ;; Scalar regex
         (let [js-re (js/RegExp. (:pattern norm-spec))
-              exec  (.exec js-re input-val)]
+              exec  (when (string? input-val) (.exec js-re input-val))]
           (if exec
-            (let [groups (some-> exec .-groups (js->clj :keywordize-keys true))]
+            (let [raw-groups (.-groups exec)
+                  groups     (if raw-groups
+                               (js/Object.fromEntries (js/Object.entries raw-groups))
+                               #js {})
+                  groups-clj (js->clj groups :keywordize-keys true)]
               {:match (aget exec 0)
-               :groups (or groups {})})
+               :groups groups-clj})
             {:match nil :groups {}}))))
 
     :lookup
     (let [input-val (get context (:lookup norm-spec))
           mapping   (:map norm-spec)
-          default   (:default norm-spec)]
-      {:match (auto-map input-val #(get mapping % default))})
+          default   (:default norm-spec)
+          lookup-fn (fn [v]
+                      ;; Try value as-is first, then as keyword (EDN maps often use keyword keys)
+                      (if-let [found (find mapping v)]
+                        (val found)
+                        (if-let [found (find mapping (keyword v))]
+                          (val found)
+                          default)))]
+      {:match (auto-map input-val lookup-fn)})
 
     :dedupe
     (let [input-val (get context (:dedupe norm-spec))]
