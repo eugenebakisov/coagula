@@ -6,22 +6,7 @@
      * Classify each variable as required (used unguarded) or optional
        (only inside `{% if %}`).
      * Validate an extraction map against required variables.
-     * Render.
-
-   ---------------------------------------------------------------
-   TODO: dependency choice for the rendering engine.
-
-   Selmer (yogthos/selmer) is JVM-only. Options:
-     1. Port a small subset of Selmer that covers {{var}}, {% if %},
-        {% for %} -- enough for the PRD's user stories. Simplest and
-        keeps the bundle small.
-     2. Pull in `comb` or another tiny CLJS template lib and rebuild
-        the syntax expectations on top.
-     3. Cross-compile Selmer with a CLJS shim. Non-trivial; some
-        filters use Java reflection.
-
-   Decide separately. Until then this namespace exposes the intended
-     public surface with stubs."
+     * Render."
   (:require [clojure.set    :as set]
             [clojure.string :as str]))
 
@@ -75,17 +60,26 @@
 (def ^:private if-tag-re
   #"(?s)\{%\s*if\s+([A-Za-z_][A-Za-z0-9_-]*)\s*%\}(.*?)\{%\s*endif\s*%\}")
 
+(def ^:private else-tag-re
+  #"(?s)(.*?)\{%\s*else\s*%\}(.*)")
+
+(defn ^:private split-else
+  [inner]
+  (if-let [m (re-matches else-tag-re inner)]
+    [(nth m 1) (nth m 2)]
+    [inner ""]))
+
 (defn ^:private render-ifs
-  "Resolve every {% if x %}...{% endif %} block: keep the inner body if x
-   is truthy in extractions, otherwise drop the block entirely.
-   This is a deliberate placeholder for proper Selmer support."
+  "Resolve every {% if x %}...{% endif %} block, with optional {% else %}."
   [body extractions]
   (str/replace body if-tag-re
                (fn [[_ ident inner]]
-                 (let [v (get extractions (keyword ident))]
-                   (if (and (some? v) (not (and (sequential? v) (empty? v))))
-                     inner
-                     "")))))
+                 (let [v (get extractions (keyword ident))
+                       [true-body false-body] (split-else inner)]
+                   (if (and (some? v) (not (and (sequential? v) (empty? v)))
+                            (not (and (string? v) (str/blank? v))))
+                     true-body
+                     false-body)))))
 
 (defn ^:private render-vars
   [body extractions]
@@ -99,10 +93,7 @@
 
 (defn render
   "Render `body` against the extractions map.
-   Returns {:ok rendered} or {:error {:missing #{...}}}.
-
-   NOTE: temporary minimal implementation. Will be replaced by a Selmer
-   subset (see ns docstring TODO)."
+   Returns {:ok rendered} or {:error {:missing #{...}}}."
   [body extractions]
   (if-let [err (validate body extractions)]
     {:error err}

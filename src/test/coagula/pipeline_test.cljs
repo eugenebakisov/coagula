@@ -3,114 +3,55 @@
             [coagula.pipeline :as p]))
 
 (def ^:private page
-  {:pattern "https://example.com/*"
-   :extractions {:title {:selector "h1"}
-                 :url   {:source :current-url}}
-   :templates [{:name :greet
-                :keybind "ctrl+shift+1"
-                :body "Hi {{title}} -- {{url}}"}]})
+  {:url "https://example.com/*"
+   :inputs {:title {:css "h1"}
+            :url   {:url :current}}
+   :transforms {:clean {:replace :title :pattern "!" :with ""}}
+   :flows [{:name :greet
+            :trigger {:keybind "ctrl+shift+1"}
+            :transforms {:result {:template "Hi {{clean}} -- {{url}}"}}
+            :outputs [{:clipboard :result}
+                      {:toast :result}]}]})
 
-(def ^:private template (first (:templates page)))
+(def ^:private flow (first (:flows page)))
 
-(deftest happy-path-emits-clipboard-and-success-toast
-  (let [msgs (p/handle-results page template
-                               {"title" "Hello"
-                                "url"   "https://example.com/x"})]
+(deftest happy-path-emits-outputs
+  (let [msgs (p/eval-flow page flow
+                          {"title" "Hello!"
+                           "url"   "https://example.com/x"})]
     (is (= 2 (count msgs)))
     (is (= :clipboard (:type (first msgs))))
     (is (= "Hi Hello -- https://example.com/x" (:text (first msgs))))
-    (is (= :success (:variant (second msgs))))))
+    
+    (is (= :toast (:type (second msgs))))
+    (is (= "Hi Hello -- https://example.com/x" (:text (second msgs))))))
 
 (deftest missing-required-extraction-emits-error-toast
-  (let [msgs (p/handle-results page template {"title" nil "url" nil})]
+  (let [msgs (p/eval-flow page flow {"title" nil "url" nil})]
     (is (= 1 (count msgs)))
     (is (= :toast (:type (first msgs))))
     (is (= :error (:variant (first msgs))))
     (testing "the missing keys are mentioned in the toast text"
       (let [text (:text (first msgs))]
-        (is (re-find #"title" text))
+        (is (re-find #"clean" text))
         (is (re-find #"url"   text))))))
 
-;; ---------------------------------------------------------------------------
-;; extraction-descriptors -- the wire format sent to the content script
-;; ---------------------------------------------------------------------------
-
-(defn ^:private descriptor-for [extractions name]
-  (->> (p/extraction-descriptors extractions)
-       (some #(when (= (:name %) (clojure.core/name name)) %))))
-
-(deftest descriptor-default-take-is-text
-  (is (= ["text"]
-         (:take (descriptor-for {:title {:selector "h1"}} :title)))))
-
-(deftest descriptor-take-html
-  (is (= ["html"]
-         (:take (descriptor-for {:body {:selector ".body" :take :html}} :body)))))
-
-(deftest descriptor-take-attr
-  (is (= ["attr" "href"]
-         (:take (descriptor-for
-                  {:link {:selector "a" :take [:attr "href"]}}
-                  :link)))))
-
-(deftest descriptor-take-prop
-  (is (= ["prop" "href"]
-         (:take (descriptor-for
-                  {:link {:selector "a" :take [:prop "href"]}}
-                  :link)))))
-
-(deftest descriptor-multi-flag
-  (let [d (descriptor-for
-            {:names {:selector ".name" :multi true :take [:prop "textContent"]}}
-            :names)]
-    (is (true? (:multi d)))
-    (is (= ["prop" "textContent"] (:take d)))))
-
-(deftest descriptor-source-extraction-has-no-take
-  (let [d (descriptor-for {:url {:source :current-url}} :url)]
-    (is (= "current-url" (:type d)))
-    (is (nil? (:take d)))))
-
-;; ---------------------------------------------------------------------------
-;; try-pages-data -- pure data driver for the popup's Try-it pane
-;; ---------------------------------------------------------------------------
-
-(def ^:private two-pages-overlap
-  [{:pattern "https://github.com/**"
-    :extractions {:title {:selector "h1"}}
-    :templates [{:name :review :keybind "ctrl+shift+1" :body "first {{title}}"}]}
-   {:pattern "https://github.com/**"
-    :extractions {:title {:selector "h1"}}
-    :templates [{:name :review :keybind "ctrl+shift+1" :body "second {{title}}"}
-                {:name :extra  :keybind "ctrl+shift+2" :body "extra {{title}}"}]}])
-
-(deftest try-pages-data-renders-each-template
-  (let [results-per-page [{"title" "Hi"} {"title" "Hi"}]
-        out (p/try-pages-data two-pages-overlap results-per-page)]
-    (is (= 2 (count out)))
-    (is (= "first Hi"  (-> out (nth 0) :templates (nth 0) :ok)))
-    (is (= "second Hi" (-> out (nth 1) :templates (nth 0) :ok)))
-    (is (= "extra Hi"  (-> out (nth 1) :templates (nth 1) :ok)))))
-
-(deftest try-pages-data-marks-shadowed-keybinds-across-pages
-  (let [results-per-page [{"title" "x"} {"title" "x"}]
-        out (p/try-pages-data two-pages-overlap results-per-page)]
-    (testing "first occurrence of a keybind is not shadowed"
-      (is (false? (-> out (nth 0) :templates (nth 0) :shadowed))))
-    (testing "later occurrence of the same keybind is shadowed"
-      (is (true? (-> out (nth 1) :templates (nth 0) :shadowed))))
-    (testing "novel keybind on a later page is not shadowed"
-      (is (false? (-> out (nth 1) :templates (nth 1) :shadowed))))))
-
-(deftest try-pages-data-surfaces-template-errors
-  (let [pages [{:pattern "https://x/*"
-                :extractions {:a {:selector "h1"} :b {:selector "h2"}}
-                :templates [{:name :greet :keybind "k"
-                             :body "{{a}} {{b}}"}]}]
-        ;; b is missing
-        out (p/try-pages-data pages [{"a" "hi"}])]
-    (is (some? (-> out (nth 0) :templates (nth 0) :error)))
-    (is (= #{:b} (-> out (nth 0) :templates (nth 0) :error :missing)))))
-
-(deftest try-pages-data-empty-pages-returns-empty-vector
-  (is (= [] (p/try-pages-data [] []))))
+(deftest compile-inputs-descriptor-format
+  (let [inputs {:title {:css "h1"}
+                :names {:css ".name" :multi true :take [:prop "textContent"]}
+                :url   {:url :current}
+                :stat  {:static "hello"}}
+        descriptors (p/compile-inputs inputs)
+        by-name (into {} (map (juxt :name identity) descriptors))]
+    
+    (is (= {:name "title" :type "css" :val "h1" :multi false :take ["text"]}
+           (by-name "title")))
+    
+    (is (= {:name "names" :type "css" :val ".name" :multi true :take ["prop" "textContent"]}
+           (by-name "names")))
+    
+    (is (= {:name "url" :type "url"}
+           (by-name "url")))
+    
+    (is (= {:name "stat" :type "static" :val "hello"}
+           (by-name "stat")))))

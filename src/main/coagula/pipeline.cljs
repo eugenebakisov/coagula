@@ -1,18 +1,31 @@
 (ns coagula.pipeline
-  "Pipeline Orchestrator (per PRD §Modules.2).
-
-   activate! drives the extract -> validate -> render -> output flow.
-   The orchestrator is parameterised by an effects map so it can be tested
-   without real chrome.* APIs."
+  "Pipeline Orchestrator for the Data Flows architecture."
   (:require [clojure.string   :as str]
             [coagula.config   :as config]
-            [coagula.template :as template]))
+            [coagula.template :as template]
+            [clojure.set      :as set]))
 
 ;; ---------------------------------------------------------------------------
-;; Effects abstraction.
-;;
-;; In production the SW supplies real chrome.tabs.sendMessage. In tests we
-;; pass stubs.
+;; Normalization
+;; ---------------------------------------------------------------------------
+
+(defn ^:private normalize-spec
+  "Converts a key-as-type spec (e.g. {:css \".title\"}) to an explicit
+   :type spec (e.g. {:type :css, :css \".title\"})"
+  [spec known-types]
+  (let [type-key (some known-types (keys spec))]
+    (assoc spec :type type-key)))
+
+(def ^:private input-types #{:css :url :modal :clipboard :static})
+(def ^:private transform-types #{:regex :lookup :dedupe :join :replace :split :template})
+(def ^:private output-types #{:clipboard :toast :fill})
+
+(defn normalize-input [spec] (normalize-spec spec input-types))
+(defn normalize-transform [spec] (normalize-spec spec transform-types))
+(defn normalize-output [spec] (normalize-spec spec output-types))
+
+;; ---------------------------------------------------------------------------
+;; Effects abstraction
 ;; ---------------------------------------------------------------------------
 
 (defn ^:private send-to-tab!
@@ -20,14 +33,6 @@
   (-> js/chrome .-tabs (.sendMessage tab-id (clj->js msg) cb)))
 
 (defn ^:private projection->wire
-  "Normalize the user's :take into the canonical [tag, name?] tuple the
-   content script consumes.
-
-     :text                -> [\"text\"]
-     :html                -> [\"html\"]
-     [:attr \"href\"]     -> [\"attr\" \"href\"]
-     [:prop \"href\"]     -> [\"prop\" \"href\"]
-     nil                  -> [\"text\"]"
   [proj]
   (cond
     (nil? proj)        ["text"]
@@ -35,140 +40,181 @@
     (sequential? proj) [(name (first proj)) (second proj)]
     :else              ["text"]))
 
-(defn extraction-descriptors
-  "Compile the page's :extractions map into the descriptor list sent to
-   the content script. Public so tests can pin the wire shape without
-   mocking chrome.*"
-  [extractions]
+(defn compile-inputs
+  "Compile the merged inputs map into descriptor list for the content script."
+  [inputs]
   (mapv (fn [[k spec]]
-          (cond-> {:name (name k)}
-            (:selector spec) (assoc :type  "selector"
-                                    :val   (:selector spec)
-                                    :multi (boolean (:multi spec))
-                                    :take  (projection->wire (:take spec)))
-            (:source spec)   (assoc :type (name (:source spec)))))
-        extractions))
+          (let [norm (normalize-input spec)]
+            (cond-> {:name (name k) :type (name (:type norm))}
+              (= :css (:type norm)) (assoc :val (:css norm)
+                                           :multi (boolean (:multi norm))
+                                           :take (projection->wire (:take norm)))
+              (= :modal (:type norm)) (assoc :val (:modal norm)
+                                             :default (:default norm)
+                                             :description (:description norm))
+              (= :static (:type norm)) (assoc :val (:static norm)))))
+        inputs))
 
-(defn ^:private results->extractions
-  "Re-key the {string -> value} map returned by the content script into
-   the {keyword -> value} shape templates consume, scoped to the page's
-   declared extractions."
-  [page results]
+(defn ^:private merge-flow-config
+  [page flow]
+  {:inputs (merge (:inputs page) (:inputs flow))
+   :transforms (merge (:transforms page) (:transforms flow))
+   :outputs (:outputs flow)})
+
+;; ---------------------------------------------------------------------------
+;; Topological Sort
+;; ---------------------------------------------------------------------------
+
+(defn ^:private transform-deps
+  [norm-spec]
+  (case (:type norm-spec)
+    :regex    #{(:regex norm-spec)}
+    :lookup   #{(:lookup norm-spec)}
+    :dedupe   #{(:dedupe norm-spec)}
+    :join     #{(:join norm-spec)}
+    :replace  #{(:replace norm-spec)}
+    :split    #{(:split norm-spec)}
+    :template (let [{:keys [required optional]} (template/classify-vars (:template norm-spec))]
+                (set/union required optional))
+    #{}))
+
+(defn toposort
+  "Kahn's algorithm. Takes a map of {node -> #{dependencies}}.
+   Returns [sorted-nodes] or {:error :cycle}."
+  [deps-map]
+  (let [nodes (set (keys deps-map))
+        ;; Only consider dependencies that are other transforms (nodes in the graph)
+        graph (into {} (map (fn [n] [n (set/intersection nodes (get deps-map n #{}))]) nodes))]
+    (loop [g graph
+           sorted []]
+      (if (empty? g)
+        sorted
+        (let [no-deps (->> g
+                           (filter (fn [[_ deps]] (empty? deps)))
+                           (map first)
+                           set)]
+          (if (empty? no-deps)
+            {:error :cycle}
+            (let [next-g (->> g
+                              (remove (fn [[n _]] (contains? no-deps n)))
+                              (map (fn [[n deps]] [n (set/difference deps no-deps)]))
+                              (into {}))]
+              (recur next-g (into sorted no-deps)))))))))
+
+;; ---------------------------------------------------------------------------
+;; Evaluation
+;; ---------------------------------------------------------------------------
+
+(defn ^:private auto-map
+  "Applies f to val. If val is a collection, maps f over it."
+  [val f]
+  (if (sequential? val)
+    (mapv f val)
+    (f val)))
+
+(defn ^:private eval-transform
+  [norm-spec context]
+  (case (:type norm-spec)
+    :regex
+    (let [input-val (get context (:regex norm-spec))
+          re (re-pattern (:pattern norm-spec))]
+      (if (sequential? input-val)
+        ;; auto-map for array: produce array of full matches, flatten groups into arrays
+        (let [matches (keep #(re-matches re %) input-val)]
+          (if (empty? matches)
+            {:match [] :groups {}}
+            ;; Note: re-matches returns strings for match/groups.
+            ;; We'd need named groups parsing which JS regex supports via (.exec re str) -> .groups
+            ;; ClojureScript's re-matches doesn't return named groups natively as a map in all environments,
+            ;; but let's assume we use JS regex exec for named groups.
+            (let [js-re (js/RegExp. (:pattern norm-spec))
+                  execs (keep #(some-> (.exec js-re %) (js->clj :keywordize-keys true)) input-val)]
+              {:match (mapv first execs)
+               ;; This is a simplification for MVP. We will extract JS groups properly.
+               :groups {}})))
+        
+        ;; Scalar regex
+        (let [js-re (js/RegExp. (:pattern norm-spec))
+              exec  (.exec js-re input-val)]
+          (if exec
+            (let [groups (some-> exec .-groups (js->clj :keywordize-keys true))]
+              {:match (aget exec 0)
+               :groups (or groups {})})
+            {:match nil :groups {}}))))
+
+    :lookup
+    (let [input-val (get context (:lookup norm-spec))
+          mapping   (:map norm-spec)
+          default   (:default norm-spec)]
+      {:match (auto-map input-val #(get mapping % default))})
+
+    :dedupe
+    (let [input-val (get context (:dedupe norm-spec))]
+      {:match (if (sequential? input-val) (vec (distinct input-val)) input-val)})
+
+    :join
+    (let [input-val (get context (:join norm-spec))
+          sep (:separator norm-spec)
+          prefix (or (:prefix norm-spec) "")]
+      {:match (if (sequential? input-val)
+                (str/join sep (map #(str prefix %) input-val))
+                (str prefix input-val))})
+
+    :replace
+    (let [input-val (get context (:replace norm-spec))
+          js-re (js/RegExp. (:pattern norm-spec) "g")
+          rep-fn #(some-> % str (.replace js-re (:with norm-spec)))]
+      {:match (auto-map input-val rep-fn)})
+
+    :split
+    (let [input-val (get context (:split norm-spec))
+          js-re (js/RegExp. (:separator norm-spec))
+          split-fn #(some-> % str (.split js-re) js->clj vec)]
+      {:match (auto-map input-val split-fn)})
+
+    :template
+    (let [res (template/render (:template norm-spec) context)]
+      (if (:ok res)
+        {:match (:ok res)}
+        {:error (:error res)}))))
+
+(defn ^:private results->context
+  [inputs results]
   (into {}
-        (for [[k _] (:extractions page)]
+        (for [[k _] inputs]
           [k (get results (name k))])))
 
-(defn handle-results
-  "Pure: take extracted values + a page+template config and produce the
-   side-effect descriptors that should be sent to the content script."
-  [page template-cfg results]
-  (let [extractions       (results->extractions page results)
-        {:keys [ok error]} (template/render (:body template-cfg) extractions)]
-    (if ok
-      [{:type :clipboard :text ok}
-       {:type :toast     :text "Copied" :variant :success}]
-      [{:type :toast
-        :text (str "Missing: "
-                   (str/join ", " (map name (:missing error))))
-        :variant :error}])))
-
-;; ---------------------------------------------------------------------------
-;; Try-it (popup driver)
-;;
-;; Same render path as activate!, but instead of producing clipboard +
-;; toast effects it returns a data structure for the popup to display.
-;; Cross-page shadowing on keybinds is computed here so the popup can
-;; show "this template will not fire because an earlier page already
-;; binds the keybind".
-;; ---------------------------------------------------------------------------
-
-(defn try-pages-data
-  "Pure: given a vector of matching pages (declared order) and a vector
-   of result-maps aligned to those pages, return the structure consumed
-   by the popup's Try-it pane.
-
-   Shape:
-     [{:pattern  \"...\"
-       :templates
-       [{:name     :review-request
-         :keybind  \"ctrl+shift+1\"
-         :shadowed false           ;; true if an earlier page bound this keybind
-         :ok       \"rendered\"}    ;; or
-         :error    {:missing #{...}}}}]"
-  [pages results-per-page]
-  (let [seen-keybinds (atom #{})]
-    (->> pages
-         (map-indexed
-           (fn [idx page]
-             (let [results     (nth results-per-page idx {})
-                   extractions (results->extractions page results)]
-               {:pattern (:pattern page)
-                :templates
-                (mapv
-                  (fn [t]
-                    (let [kb        (:keybind t)
-                          shadowed? (contains? @seen-keybinds kb)
-                          rendered  (template/render (:body t) extractions)]
-                      (swap! seen-keybinds conj kb)
-                      (merge {:name     (:name t)
-                              :keybind  kb
-                              :shadowed shadowed?}
-                             rendered)))
-                  (:templates page))})))
-         vec)))
-
-(defn ^:private extract-from-tab!
-  "Send one extract message per page in parallel; resolve to a JS array
-   of `results` objects aligned with `pages`."
-  [tab-id pages]
-  (js/Promise.all
-    (into-array
-      (map (fn [page]
-             (js/Promise.
-               (fn [resolve _reject]
-                 (send-to-tab!
-                   tab-id
-                   {:type      :extract
-                    :selectors (extraction-descriptors (:extractions page))}
-                   (fn [resp]
-                     (resolve (or (some-> ^js resp .-results) #js {})))))))
-           pages))))
-
-(defn try-tab!
-  "Promise-returning entry point used by the SW's `try` message handler.
-   `tab-id` and `url` are supplied by the popup (which got them from
-   chrome.tabs.query)."
-  [tab-id url config]
-  (let [pages (config/pages-for-url config url)]
-    (if (empty? pages)
-      (js/Promise.resolve (clj->js {:url url :matches []}))
-      (-> (extract-from-tab! tab-id pages)
-          (.then (fn [^js results-array]
-                   (let [results (mapv #(js->clj % :keywordize-keys false)
-                                       (array-seq results-array))
-                         data    (try-pages-data pages results)]
-                     (clj->js {:url url :matches data}))))))))
-
-;; ---------------------------------------------------------------------------
-;; Side-effecting entry point used by the SW
-;; ---------------------------------------------------------------------------
-
-(defn activate!
-  [tab-id template-name]
-  (-> js/chrome .-tabs
-      (.get tab-id
-            (fn [tab]
-              (let [url      (some-> tab .-url)
-                    config   @config/state
-                    page     (config/page-for-url config url)
-                    template (some #(when (= (name (:name %)) template-name) %)
-                                   (:templates page))]
-                (when (and page template)
-                  (send-to-tab!
-                    tab-id
-                    {:type :extract
-                     :selectors (extraction-descriptors (:extractions page))}
-                    (fn [resp]
-                      (let [results (some-> resp (.-results) (js->clj :keywordize-keys false))]
-                        (doseq [msg (handle-results page template results)]
-                          (send-to-tab! tab-id msg (fn [])))))))))))) 
+(defn eval-flow
+  "Evaluates a flow given extracted results. Returns output messages."
+  [page flow results]
+  (let [cfg (merge-flow-config page flow)
+        inputs (:inputs cfg)
+        context (results->context inputs results)
+        transforms (:transforms cfg)
+        
+        deps-map (into {} (map (fn [[k spec]] [k (transform-deps (normalize-transform spec))]) transforms))
+        sorted-keys (toposort deps-map)]
+    
+    (if (:error sorted-keys)
+      [{:type :toast :text "Cycle in transforms" :variant :error}]
+      (loop [keys-to-eval sorted-keys
+             ctx context]
+        (if (empty? keys-to-eval)
+          ;; All transforms evaluated. Generate outputs.
+          (mapv (fn [out-spec]
+                  (let [norm (normalize-output out-spec)]
+                    (case (:type norm)
+                      :clipboard {:type :clipboard :text (get ctx (:clipboard norm))}
+                      :toast {:type :toast :text (get ctx (:toast norm)) :variant :success}
+                      :fill {:type :fill :css (:css norm) :text (get ctx (:fill norm))})))
+                (:outputs cfg))
+          
+          (let [k (first keys-to-eval)
+                spec (normalize-transform (get transforms k))
+                res (eval-transform spec ctx)]
+            (if (:error res)
+              [{:type :toast 
+                :text (str "Template error: " (str/join ", " (map name (:missing (:error res)))))
+                :variant :error}]
+              (let [new-ctx (merge ctx {k (:match res)} (:groups res))]
+                (recur (rest keys-to-eval) new-ctx)))))))))
