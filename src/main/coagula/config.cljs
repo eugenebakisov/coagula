@@ -1,9 +1,5 @@
 (ns coagula.config
-  "Config Manager (per PRD §Modules.3).
-
-   Reads/writes `grimoire.edn` to/from chrome.storage.local, parses EDN,
-   validates with coagula.schema, exposes keybind lookup keyed by URL.
-   Cached in an atom; reloaded on import."
+  "Config Manager (per PRD §Modules.3)."
   (:require [cljs.reader        :as edn]
             [coagula.schema     :as schema]
             [coagula.url-matcher :as url-matcher]))
@@ -13,12 +9,7 @@
 
 (def ^:private storage-key "grimoire")
 
-;; ---------------------------------------------------------------------------
-;; Persistence
-;; ---------------------------------------------------------------------------
-
 (defn ^:private read-storage
-  "Returns a Promise resolving to the raw EDN string (or nil)."
   []
   (-> (.-local (.-storage js/chrome))
       (.get #js [storage-key])
@@ -30,18 +21,7 @@
   (-> (.-local (.-storage js/chrome))
       (.set (doto (js-obj) (aset storage-key edn-str)))))
 
-;; ---------------------------------------------------------------------------
-;; EDN parsing / serialisation
-;; ---------------------------------------------------------------------------
-
 (defn parse
-  "Parse an EDN string into a config map.
-
-   Returns one of:
-     {:ok config}                                    -- well-formed and valid
-     {:error :read   :message msg}                   -- EDN parse failed
-     {:error :schema :issues [{:path :message}...]   -- schema violations
-                     :message human-readable-summary}"
   [edn-str]
   (let [parsed-or-err
         (try
@@ -63,16 +43,10 @@
                         "config does not match schema")})))))
 
 (defn serialize
-  "Pretty-print a config map back to EDN."
   [config]
   (pr-str config))
 
-;; ---------------------------------------------------------------------------
-;; Public API
-;; ---------------------------------------------------------------------------
-
 (defn load!
-  "Read the persisted config into the cache atom."
   []
   (-> (read-storage)
       (.then (fn [edn-str]
@@ -85,11 +59,6 @@
                                message))))))))
 
 (defn import!
-  "Validate `edn-str`, persist, and update cache.
-
-   Returns the same shape as `parse`. Always logs on failure -- callers
-   may discard the return value but a rejected import must never be
-   silent."
   [edn-str]
   (let [{:keys [ok message] :as result} (parse edn-str)]
     (cond
@@ -99,12 +68,6 @@
     result))
 
 (defn ^:private on-storage-change
-  "Refresh the cached config when storage.local.grimoire changes from any
-   source (devtools paste, future popup, chrome sync, ...).
-
-   Logs and keeps the previous cached config on parse failure -- a bad
-   write from another source must not silently leave the SW running with
-   no config."
   [^js changes ^js area]
   (when (and (= area "local")
              (some? (aget changes storage-key)))
@@ -123,38 +86,28 @@
                       message)))))))
 
 (defn watch-storage!
-  "Install the storage.onChanged listener. Idempotent-ish -- safe to call
-   from sw/init since chrome dedupes by reference and we always pass the
-   same fn."
   []
   (-> js/chrome .-storage .-onChanged (.addListener on-storage-change)))
 
 (defn export
-  "Serialize the current cached config."
   []
   (serialize @state))
 
 (defn page-for-url
-  "Return the first page-config whose :pattern matches `url`, or nil."
   [config url]
   (->> (:pages config)
        (some (fn [page]
-               (when (url-matcher/match? (:pattern page) url)
+               (when (url-matcher/match? (:url page) url)
                  page)))))
 
 (defn pages-for-url
-  "Return *all* page-configs whose :pattern matches `url`, in declared
-   order. Used by the popup's Try-it to surface shadowed pages; the
-   runtime activation path still uses `page-for-url` (first match)."
   [config url]
   (->> (:pages config)
        (filterv (fn [page]
-                  (url-matcher/match? (:pattern page) url)))))
+                  (url-matcher/match? (:url page) url)))))
 
-(defn keybinds-for-url
-  "List of {:keybind ... :templateName ...} for the page matching `url`."
+(defn flows-for-url
+  "Return all flows matching a url across all matching pages."
   [config url]
-  (when-let [page (page-for-url config url)]
-    (mapv (fn [t] {:keybind     (:keybind t)
-                   :templateName (name (:name t))})
-          (:templates page))))
+  (let [pages (pages-for-url config url)]
+    (mapcat :flows pages)))

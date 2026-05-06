@@ -1,63 +1,88 @@
 (ns coagula.schema
-  "Malli schema for grimoire.edn and a humanized error formatter.
-
-   Maps are intentionally `:closed` for the MVP: typos in keys
-   (`:templats`, `:extarctions`) become hard errors instead of silent
-   ignores. This is the right tradeoff while there is no full UI
-   editor -- it surfaces user mistakes loudly. Once the popup grows
-   into a structured editor that prevents typos at source, we can
-   relax to open maps to make the format extensible without churn."
+  "Malli schema for grimoire.edn and a humanized error formatter."
   (:require [clojure.string :as str]
             [malli.core     :as m]
             [malli.error    :as me]))
-
-;; ---------------------------------------------------------------------------
-;; Schemas
-;;
-;; A Projection is the second axis of an extraction descriptor: given a
-;; DOM node, *what* should we read from it? Default is :text.
-;;
-;;   :text                  textContent.trim() of the element.
-;;   :html                  innerHTML.
-;;   [:attr  "name"]        getAttribute("name") -- the literal markup value.
-;;   [:prop  "name"]        element[name] -- the resolved JS property
-;;                          (e.g. element.href returns the absolute URL,
-;;                          while [:attr "href"] returns the raw value).
-;; ---------------------------------------------------------------------------
 
 (def Projection
   [:or
    [:enum :text :html]
    [:tuple [:enum :attr :prop] :string]])
 
-(def Extraction
+(def Input
   [:or
    [:map {:closed true}
-    [:source [:enum :current-url]]]
-   [:map {:closed true}
-    [:selector :string]
+    [:css :string]
     [:multi {:optional true} :boolean]
-    [:take  {:optional true} Projection]]])
+    [:take  {:optional true} Projection]]
+   [:map {:closed true}
+    [:url [:enum :current]]]
+   [:map {:closed true}
+    [:modal :string]
+    [:default {:optional true} :string]
+    [:description {:optional true} :string]]
+   [:map {:closed true}
+    [:clipboard [:enum :read]]]
+   [:map {:closed true}
+    [:static :string]]])
 
-(def Template
+(def Transform
+  [:or
+   [:map {:closed true}
+    [:regex :keyword]
+    [:pattern :string]]
+   [:map {:closed true}
+    [:lookup :keyword]
+    [:map [:map-of :any :any]]
+    [:default {:optional true} :any]]
+   [:map {:closed true}
+    [:dedupe :keyword]]
+   [:map {:closed true}
+    [:join :keyword]
+    [:separator :string]
+    [:prefix {:optional true} :string]]
+   [:map {:closed true}
+    [:replace :keyword]
+    [:pattern :string]
+    [:with :string]]
+   [:map {:closed true}
+    [:split :keyword]
+    [:separator :string]]
+   [:map {:closed true}
+    [:template :string]]])
+
+(def Output
+  [:or
+   [:map {:closed true}
+    [:clipboard :keyword]]
+   [:map {:closed true}
+    [:toast :keyword]]
+   [:map {:closed true}
+    [:fill :keyword]
+    [:css :string]]])
+
+(def Trigger
   [:map {:closed true}
-   [:name    :keyword]
-   [:keybind :string]
-   [:body    :string]])
+   [:keybind :string]])
+
+(def Flow
+  [:map {:closed true}
+   [:name :keyword]
+   [:trigger Trigger]
+   [:inputs {:optional true} [:map-of :keyword Input]]
+   [:transforms {:optional true} [:map-of :keyword Transform]]
+   [:outputs [:vector {:min 1} Output]]])
 
 (def Page
   [:map {:closed true}
-   [:pattern     :string]
-   [:extractions [:map-of :keyword Extraction]]
-   [:templates   [:vector {:min 1} Template]]])
+   [:url :string]
+   [:inputs {:optional true} [:map-of :keyword Input]]
+   [:transforms {:optional true} [:map-of :keyword Transform]]
+   [:flows [:vector {:min 1} Flow]]])
 
 (def Config
   [:map {:closed true}
    [:pages [:vector Page]]])
-
-;; ---------------------------------------------------------------------------
-;; Validation + humanization
-;; ---------------------------------------------------------------------------
 
 (defn valid?
   [config]
@@ -80,11 +105,6 @@
          (str/join " > "))))
 
 (defn ^:private flatten-humanized
-  "Walk the nested structure produced by m/humanize and emit a flat seq
-   of `[path-vec message-string]` pairs.
-
-   m/humanize hangs strings at the leaves and intermediate sequence/map
-   nodes for multi-error contexts."
   [node]
   (letfn [(walk [node path]
             (cond
@@ -105,8 +125,6 @@
     (walk node [])))
 
 (defn humanize
-  "Return a vector of `{:path \"...\" :message \"...\"}` for the given
-   config, or nil if the config is valid."
   [config]
   (when-let [explained (explain-data config)]
     (let [humanized (me/humanize explained)]
@@ -117,8 +135,6 @@
            (into [])))))
 
 (defn humanize-as-string
-  "One-line-per-issue rendering, suitable for console.warn or a popup
-   status pane. Returns nil for valid configs."
   [config]
   (when-let [issues (humanize config)]
     (->> issues

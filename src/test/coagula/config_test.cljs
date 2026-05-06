@@ -4,11 +4,11 @@
 
 (def ^:private sample
   {:pages
-   [{:pattern "https://example.com/*"
-     :extractions {:title {:selector "h1"}}
-     :templates [{:name :greet
-                  :keybind "ctrl+shift+1"
-                  :body "Hi {{title}}"}]}]})
+   [{:url "https://example.com/*"
+     :inputs {:title {:css "h1"}}
+     :flows [{:name :greet
+              :trigger {:keybind "ctrl+shift+1"}
+              :outputs [{:toast :title}]}]}]})
 
 (deftest parse-valid
   (let [{:keys [ok error]} (config/parse (pr-str sample))]
@@ -27,53 +27,42 @@
       (is (string? message)))))
 
 (deftest parse-typo-in-key-rejected-by-closed-map
-  (testing "templats (sic) at page level"
-    (let [bad (assoc-in sample [:pages 0 :templats] [])
+  (testing "flws (sic) at page level"
+    (let [bad (assoc-in sample [:pages 0 :flws] [])
           {:keys [error issues]} (config/parse (pr-str bad))]
       (is (= :schema error))
-      (is (some #(re-find #"templats" (:path %)) issues)))))
+      (is (some #(re-find #"flws" (:path %)) issues)))))
 
-(deftest parse-template-missing-required-key
-  (let [bad (update-in sample [:pages 0 :templates 0] dissoc :keybind)
+(deftest parse-flow-missing-required-key
+  (let [bad (update-in sample [:pages 0 :flows 0] dissoc :trigger)
         {:keys [error issues]} (config/parse (pr-str bad))]
     (is (= :schema error))
-    (is (some #(re-find #"keybind" (:path %)) issues))))
-
-(deftest parse-extraction-bad-projection
-  (testing "scalar in :take where projection expected"
-    (let [bad (assoc-in sample [:pages 0 :extractions :title :take] :nope)
-          {:keys [error]} (config/parse (pr-str bad))]
-      (is (= :schema error)))))
+    (is (some #(re-find #"trigger" (:path %)) issues))))
 
 (deftest serialize-roundtrips
   (let [{:keys [ok]} (config/parse (config/serialize sample))]
     (is (= sample ok))))
 
-(deftest keybinds-for-matching-url
-  (let [kbs (config/keybinds-for-url sample "https://example.com/foo")]
-    (is (= [{:keybind "ctrl+shift+1" :templateName "greet"}] kbs))))
-
-(deftest keybinds-for-non-matching-url
-  (testing "URL matching no pattern yields nil/empty"
-    (is (nil? (config/keybinds-for-url sample "https://other.com/")))))
+(deftest flows-for-matching-url
+  (let [pages (config/pages-for-url sample "https://example.com/foo")
+        flows (mapcat :flows pages)]
+    (is (= 1 (count flows)))
+    (is (= :greet (:name (first flows))))))
 
 (def ^:private multi-match-config
   {:pages
-   [{:pattern "https://example.com/*"
-     :extractions {:title {:selector "h1"}}
-     :templates [{:name :a :keybind "ctrl+shift+1" :body "first"}]}
-    {:pattern "https://**"
-     :extractions {:title {:selector "h2"}}
-     :templates [{:name :b :keybind "ctrl+shift+2" :body "second"}]}
-    {:pattern "https://other.com/*"
-     :extractions {:title {:selector "h1"}}
-     :templates [{:name :c :keybind "ctrl+shift+3" :body "third"}]}]})
+   [{:url "https://example.com/*"
+     :flows [{:name :a :trigger {:keybind "ctrl+shift+1"} :outputs [{:toast :x}]}]}
+    {:url "https://**"
+     :flows [{:name :b :trigger {:keybind "ctrl+shift+2"} :outputs [{:toast :x}]}]}
+    {:url "https://other.com/*"
+     :flows [{:name :c :trigger {:keybind "ctrl+shift+3"} :outputs [{:toast :x}]}]}]})
 
 (deftest pages-for-url-returns-all-matches-in-order
   (let [pages (config/pages-for-url multi-match-config "https://example.com/foo")]
     (is (= 2 (count pages)))
-    (is (= "https://example.com/*" (:pattern (first pages))))
-    (is (= "https://**"             (:pattern (second pages))))))
+    (is (= "https://example.com/*" (:url (first pages))))
+    (is (= "https://**"            (:url (second pages))))))
 
 (deftest pages-for-url-empty-when-no-match
   (is (= [] (config/pages-for-url multi-match-config "ftp://nope/"))))

@@ -63,8 +63,7 @@
 (defn- try-read-edn-string [edn-str]
   (try
     (edn/read-string edn-str)
-    (catch js/Error e
-      (js/logger.error e)
+    (catch js/Error _
       nil)))
 
 (defn- pprint-edn [edn-str]
@@ -94,7 +93,7 @@
       (when-let [url (:url tab)]
         [:span.url url])]
      [:textarea
-      {:value   config
+      {:value config
        :on {:input on-input}}]
      [:div.row
       [:label.toggle
@@ -105,14 +104,15 @@
        "Auto-preview"]
       [:button {:on {:click on-try-it}}
        "Run"]
-      [:button {:on {:click on-export} :disabled (st/dirty? s)}
+      [:button {:on {:click on-export} :disabled (not (st/dirty? s))}
        "Discard changes"]
-      [:button.primary {:on {:click on-apply} :disabled (and (not valid?) (st/dirty? s))}
+      [:button.primary {:on {:click on-apply} :disabled (not (and valid? (st/dirty? s)))}
        "Save"]]
 
-     (render-validation-status (or (schema/humanize-as-string parsed-config)
-                                   (when-not parsed-config
-                                     "config unparsable")))
+     (render-validation-status (or (when (nil? parsed-config)
+                                     "config is not a valid EDN")
+                                   (schema/humanize-as-string parsed-config)
+                                   ))
      (render-preview-status s)]))
 
 (defn ^:dev/after-load reload! []
@@ -154,7 +154,7 @@
              }]}
           ) )
 
-  (try-read-edn-string (:config @popup-state))
+  (try-read-edn-string (str "}" (:config @popup-state)) )
 
   (try-read-edn-string
    (pr-str

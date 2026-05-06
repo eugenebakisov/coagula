@@ -1,4 +1,4 @@
-# Coagula -- PRD (MVP)
+# Coagula -- PRD
 
 > *Solve et coagula* -- dissolve and coagulate. A browser extension that dissolves web pages into their constituent parts and coagulates them into actionable messages.
 
@@ -8,182 +8,147 @@ Engineers repeatedly perform mundane, formulaic communication tasks triggered by
 
 ## Solution
 
-Coagula is a Chrome extension that automates the extract-template-copy loop. The user configures extraction rules and message templates per URL pattern in an EDN config file (`grimoire.edn`). When the user visits a matching page and presses a keybind, the extension extracts data from the DOM, renders it through a Selmer template, copies the result to the clipboard, and shows a confirmation toast. The entire interaction takes under a second.
+Coagula is a Chrome extension that automates the extract-transform-output loop. The user configures data pipelines ("flows") per URL pattern in an EDN config file (`grimoire.edn`). When the user visits a matching page and triggers a flow (via keybind or chord), the extension extracts data (from DOM, URL, modal inputs, clipboard, or static values), reshapes it via transformations (lookup, dedupe, join, replace, split, regex), renders it through a simple template, and outputs the result (to clipboard, toast, or smart-filling an input field).
 
 ## User Stories
 
-1. As an engineer, I want to press a keybind on an GitHub PR page and get a formatted review-request message in my clipboard, so that I can paste it into Messenger without manually assembling the message.
-2. As an engineer, I want to define multiple templates for the same page (e.g., review request, release approval), each with its own keybind, so that I can produce different messages from the same page.
-3. As an engineer, I want to extract multiple DOM elements from a page (title, URL, author, list of reviewers), so that my templates have access to all relevant data.
-4. As an engineer, I want to extract lists of values (e.g., all reviewer names) from repeated DOM elements, so that I can iterate over them in a template.
-5. As an engineer, I want to use Selmer (Jinja-like) syntax in templates, including conditionals and loops, so that I can handle optional fields and lists gracefully.
-6. As an engineer, I want the extension to automatically detect which template keys are required (unguarded `{{key}}`) vs optional (inside `{% if key %}`), so that I don't have to maintain a separate schema.
-7. As an engineer, I want to see an error toast with a clear message when a required extraction fails (e.g., DOM structure changed), so that I know something broke instead of getting a silently wrong message.
-8. As an engineer, I want to see a success toast when the message is copied to clipboard, so that I have confidence the keybind worked.
+1. As an engineer, I want to press a keybind on an GitHub PR page and get a formatted review-request message in my clipboard, so that I can paste it into Messenger.
+2. As an engineer, I want to define multiple flows for the same page, each with its own keybind/chord, so that I can produce different messages from the same page.
+3. As an engineer, I want to extract multiple DOM elements from a page (title, author, reviewers), so that my flows have access to all relevant data.
+4. As an engineer, I want to apply transformations like lookup maps (e.g. mapping a service name to a team name or emoji), regex extraction with named groups, array deduplication, and string replacement before rendering templates, so that my templates stay simple while the data is properly formatted.
+5. As an engineer, I want to trigger a flow and be prompted with a modal input dialog to type a missing piece of information (like a service name), so that my flow can use it.
+6. As an engineer, I want to fill input fields on the page (like a JIRA summary or description) automatically as the output of a flow, so that I can automate form-filling.
+7. As an engineer, I want to build accumulating flows that read from the clipboard as input, extract from the page, and write the combined result back to the clipboard.
+8. As an engineer, I want the extension to automatically detect which template keys are required (unguarded `{{key}}`) vs optional (inside `{% if key %}`), so that I get clear errors when required data is missing.
 9. As an engineer, I want to write my config in EDN format in my preferred text editor, so that I can use paredit and familiar tooling.
-10. As an engineer, I want to import a `grimoire.edn` file into the extension, so that my config is loaded and active.
-11. As an engineer, I want to export my current config as a `grimoire.edn` file, so that I can share it with teammates or back it up.
-12. As a team lead, I want to share a `grimoire.edn` file with my team (e.g., checked into a repo), so that everyone has the same templates for our standard workflows.
-13. As an engineer, I want the extension to only register keybinds on pages that match a configured URL pattern, so that my keybinds don't interfere with other pages.
-14. As an engineer, I want the content script to be lightweight (vanilla JS, no framework), so that page performance is not affected.
-15. As an engineer, I want to run a test-run of a template on the current page, so that I can see the extraction results and rendered output without copying to clipboard.
-16. As an engineer, I want to use the current page URL as an extracted value (`:source :current-url`), so that I can include page links in templates without a CSS selector.
-17. As an engineer, I want URL patterns to support wildcards (e.g., `https://github.com/eugenebakisov/coagula/pulls/*`), so that one formula covers all PR pages.
-18. As an engineer, I want the extension to work on any page without requiring special permissions per-site, so that setup is minimal.
+10. As an engineer, I want the content script to be lightweight, so that page performance is not affected.
+11. As an engineer, I want to run a test-run of a flow on the current page, so that I can see the preview without taking action.
 
 ## Implementation Decisions
 
 ### Architecture
 
 - **Chrome Manifest V3** extension.
+- **Data Pipeline Model**: Everything is a data flow. The config is structured as Pages -> Shared Inputs/Transforms -> Flows -> Flow-specific Inputs/Transforms -> Outputs.
+- **Topological Sort**: Transforms form a DAG and are automatically sorted by dependency order based on the context keys they read and write.
+- **Key-as-Type Config Syntax**: The schema uses a concise syntax where the type of an input/transform/output is inferred from its primary key (e.g. `{:css ".title"}` instead of `{:type :css :selector ".title"}`), which is normalized internally for clean dispatch.
+- **Auto-mapping Arrays**: If a transform (like `:lookup` or `:regex`) receives an array of values, it automatically maps over each element, producing an array of results.
 - **Two execution contexts:**
-  - **Content script:** ~15 lines of vanilla JavaScript, statically injected on all `http/https` pages via manifest `content_scripts`. Responsible for DOM extraction, keybind listening, clipboard write, and toast display. Communicates with the service worker via `chrome.runtime.sendMessage` / `chrome.runtime.onMessage`.
-  - **Service worker:** All application logic in ClojureScript, compiled via shadow-cljs. Handles URL matching, pipeline orchestration, Selmer rendering, config management.
-- **No popup or options page in MVP.** Config is managed via EDN file import/export.
-- Content scripts cannot be ES modules in MV3. The content script is a standalone `.js` file outside the shadow-cljs build.
+  - **Content script:** Vanilla JavaScript, injected on all `http/https` pages. Handles DOM extraction, keybind/chord listening, clipboard read/write, modal prompts, input-field filling, and toast display.
+  - **Service worker:** ClojureScript. Handles URL matching, pipeline orchestration (DAG evaluation), transformations, template rendering, and config management.
+- **Popup UI**: Built with Replicant. Provides a textarea to edit EDN, validates it via Malli, and shows a live "Try-it" preview of all flows matching the current tab.
 
 ### Modules
 
 1. **Content Script** (`content.js`, vanilla JS)
-   - On `document_idle`: sends `{type: "keybinds", url: location.href}` to SW.
-   - SW responds with a list of `{keybind, templateName}` pairs (or empty).
-   - Registers `keyup` listeners only for returned keybinds.
-   - On keybind match: sends `{type: "activate", template: templateName}` to SW.
-   - Handles `{type: "extract", selectors: [...]}` messages: runs `querySelector`/`querySelectorAll`, responds with key-value map.
-   - Handles `{type: "clipboard", text: "..."}` messages: writes to `navigator.clipboard`.
-   - Handles `{type: "toast", text: "...", variant: "success"|"error"}` messages: injects a fixed-position div with inline styles, removes after 2 seconds.
+   - Registers keybinds/chords on page load and SPA navigations.
+   - On trigger match: sends `{type: "activate", flow: flowName}` to SW.
+   - Handles `{type: "extract", inputs: [...]}`: runs DOM queries, reads clipboard, prompts modals.
+   - Handles output effects: `clipboard`, `toast`, `fill` (smart-filling inputs, textareas, checkboxes).
 
 2. **Pipeline Orchestrator** (ClojureScript)
-   - Entry point for the extraction-render-output flow.
-   - On "activate" message: looks up the page config for the sender tab's URL, finds the named template.
-   - Sends extraction request to content script with the page's selector descriptors.
-   - Receives extraction results.
-   - Passes results to the Template Engine for validation and rendering.
-   - On success: sends clipboard + success toast messages to content script.
-   - On failure (missing required key): sends error toast message with details of what is missing.
+   - Merges page-level and flow-level inputs/transforms (flow overrides page on key collision).
+   - Requests extraction from content script.
+   - Evaluates the transformation DAG via topological sort.
+   - Sends output directives back to content script.
 
-3. **Config Manager** (ClojureScript)
-   - Reads/writes `grimoire.edn` config to/from `chrome.storage.local`.
-   - Provides import (load EDN string, parse, validate, store) and export (read from storage, serialize to EDN string) functions.
-   - Provides keybind lookup: given a URL, returns the list of `{keybind, templateName}` for matching pages.
-   - Config is loaded once at SW startup and cached in an atom. Import triggers a reload.
+3. **Config Manager & Schema** (ClojureScript)
+   - Validates the concise EDN format using Malli.
+   - Normalizes key-as-type syntax into explicit `{:type ...}` maps internally.
+   - Persists to `chrome.storage.local`.
 
 4. **Template Engine** (ClojureScript)
-   - Wraps Selmer for template rendering.
-   - Parses templates to extract all referenced variable names.
-   - Infers required vs optional: variables used in top-level template body are required; variables only inside `{% if %}` blocks are optional.
-   - Validates extraction results against inferred requirements before rendering.
-   - Returns either `{:ok rendered-string}` or `{:error {:missing [:key1 :key2]}}`.
+   - A minimal custom engine. Does NOT use Selmer/NPM dependencies to keep the bundle size small.
+   - Supports `{{var}}`, `{% if var %}`, and `{% else %}`.
+   - Logic, loops, and pattern matching are handled strictly by the Transformation layer, not the template language.
 
 5. **URL Matcher** (ClojureScript)
-   - Matches a URL string against glob-style patterns (e.g., `https://example.com/review/*`).
-   - Returns the first matching page config, or nil.
-   - Patterns support `*` (single path segment) and `**` (multiple segments) wildcards.
+   - Matches a URL string against glob-style patterns.
 
 ### Config Format
 
-EDN file named `grimoire.edn`. Canonical structure:
+The canonical structure uses the concise "key-as-type" syntax.
 
 ```clojure
 {:pages
- [{:pattern "https://github.com/eugenebakisov/coagula/pulls/*"
-   :extractions
-   {:pr-title   {:selector "h2.review-title"}
-    :pr-url     {:source :current-url}
-    :author     {:selector ".author-name"}
-    :reviewers  {:selector ".reviewer-name" :multi true}}
-   :templates
-   [{:name    :review-request
-     :keybind "ctrl+shift+1"
-     :body    "Review {{pr-title}} by {{author}}: {{pr-url}}{% if reviewers %}\nReviewers: {% for r in reviewers %}@{{r}} {% endfor %}{% endif %}"}
-    {:name    :release-approval
-     :keybind "ctrl+shift+2"
-     :body    "Please approve release: {{pr-title}} {{pr-url}}"}]}]}
+ [{:url "https://github.com/**/pull/*"
+
+   ;; Page-level: inherited by all flows on this page
+   :inputs
+   {:pr-title {:css ".gh-header-title .js-issue-title"}
+    :status   {:css ".State"}
+    :url      {:url :current}}
+
+   :transforms
+   {:emoji {:lookup :status
+            :map {"Open" "🟢" "Closed" "🔴" "Merged" "🟣"}
+            :default "❓"}}
+
+   :flows
+   [{:name    :copy-summary
+     :trigger {:keybind "ctrl+shift+1"}
+
+     ;; Flow-level: overrides page-level on collision
+     :inputs
+     {:reviewers {:css ".reviewer-login" :multi true}}
+
+     :transforms
+     {:unique-reviewers {:dedupe :reviewers}
+      :reviewer-list    {:join :unique-reviewers :separator ", "}
+      :result           {:template "{{ emoji }} {{ pr-title }}\nReviewers: {{ reviewer-list }}\n{{ url }}"}}
+
+     :outputs
+     [{:clipboard :result}
+      {:toast :result}]}
+
+    {:name    :parse-and-fill
+     :trigger {:keybind "ctrl+shift+2"}
+
+     :inputs
+     {:branch {:css ".head-ref"}
+      :service {:modal "Service name?" :default "core"}}
+
+     :transforms
+     {:parts   {:regex :branch :pattern "(?<team>\\w+)/(?<ticket>\\w+-\\d+)-(?<desc>.+)"}
+      :clean   {:replace :desc :pattern "-" :with " "}
+      :result  {:template "{{ ticket }}: {{ clean }} ({{service}})"}}
+
+     :outputs
+     [{:fill :result :css "#jira-summary"}]}]}]}
 ```
 
-Extraction descriptor types:
-- `{:selector "css-selector"}` -- `document.querySelector(sel).textContent`
-- `{:selector "css-selector" :multi true}` -- `document.querySelectorAll(sel)`, returns list of strings
-- `{:source :current-url}` -- `document.location.href`
+#### Input Types
+- `{:css ".x"}` -> DOM text, single element
+- `{:css ".x" :multi true}` -> Array of DOM text
+- `{:css ".x" :take [:prop "href"]}` -> DOM property/attribute
+- `{:url :current}` -> Current page URL
+- `{:modal "Prompt?" :default "val"}` -> User input via dialog
+- `{:clipboard :read}` -> Read from clipboard
+- `{:static "value"}` -> Constant value
 
-### Build Tooling
+#### Transform Types
+- `{:regex :input-key :pattern "(?<g>...)"}` -> Matches regex. Key holds full match, named groups flatten into context.
+- `{:lookup :input-key :map {...} :default "?"}` -> Maps values via dictionary.
+- `{:dedupe :input-key}` -> Removes duplicates from an array.
+- `{:join :input-key :separator "," :prefix "-"}` -> Joins an array into a string.
+- `{:replace :input-key :pattern "..." :with "..."}` -> Regex substitution.
+- `{:split :input-key :separator ","}` -> Splits a string into an array.
+- `{:template "..."}` -> Renders a template string using the context.
 
-- **shadow-cljs** with `:target :esm`, `:runtime :custom` (no REPL injection).
-- Single build target for MVP: one `:sw` module.
-- Content script is a static JS file, not part of the CLJS build.
-- Hot-reload via `shadow-cljs watch` for development.
+#### Output Types
+- `{:clipboard :result-key}` -> Copies context value to clipboard.
+- `{:toast :result-key}` -> Shows context value in a toast.
+- `{:fill :result-key :css "#el"}` -> Smart-fills the target element (input, textarea, checkbox).
 
-### Message Protocol (Content Script <-> Service Worker)
+### Execution Model
+- **One-shot**: Flows are triggered by user action (keybind or chord). Reactivity (e.g. storage listeners) is deferred to post-MVP, but the architecture is designed to accommodate it.
+- **DAG Evaluation**: Transforms declare their inputs (`:input`, `:lookup` value, regex source, template vars). The orchestrator topologically sorts them. Cycles result in errors.
+- **Array Auto-mapping**: If a scalar transform (like `:lookup` or `:regex`) receives an array of values, it automatically maps over each element. Regex groups become arrays of strings.
 
-| Direction | Type | Payload | Response |
-|-----------|------|---------|----------|
-| CS -> SW | `keybinds` | `{url}` | `[{keybind, templateName}]` |
-| CS -> SW | `activate` | `{template}` | -- (SW initiates extraction) |
-| SW -> CS | `extract` | `{selectors: [{name, type, val, multi?}]}` | `{results: {name: value}}` |
-| SW -> CS | `clipboard` | `{text}` | -- |
-| SW -> CS | `toast` | `{text, variant}` | -- |
-
-### Extensibility Path (Post-MVP)
-
-- Tagged EDN literals for future transform nodes (`#coagula/pipe [...]`, `#coagula/regex "..."`)
-- DAG evaluation for transforms: topological sort, interior nodes depend on upstream values
-- Additional output targets (input field injection, API calls, local storage)
-- Popup UI with built-in config editor and live preview
-- URL-based config sync (fetch `grimoire.edn` from a remote URL)
-- Firefox support via browser API abstraction
-- Local MCP-like server for exposing the knowledge base to CLI/IDE tools
-- BNF grammar transforms for recursive DOM structures (via instaparse)
-
-## Testing Decisions
-
-All ClojureScript modules will be tested. Tests should verify external behavior through module interfaces, not implementation details.
-
-### Pipeline Orchestrator
-- Given a page config and extraction results, verify the correct message flow (extract -> validate -> render -> output).
-- Given missing required extraction keys, verify error is produced with correct missing key names.
-- Given a URL that matches no pattern, verify no extraction is attempted.
-
-### Config Manager
-- Given a valid EDN string, verify it parses and stores correctly.
-- Given an invalid EDN string, verify a meaningful error is returned.
-- Given a stored config and a URL, verify correct keybind list is returned.
-- Given a URL matching no patterns, verify empty keybind list.
-- Verify export produces valid EDN that round-trips through import.
-
-### Template Engine
-- Given a template and a complete extraction map, verify correct Selmer rendering.
-- Given a template with unguarded `{{key}}` and missing key in extraction, verify error with missing key name.
-- Given a template with `{% if key %}` guarded usage and missing key, verify successful render (key omitted).
-- Given a template with both required and optional keys, verify correct classification.
-- Given a template with loops (`{% for %}`), verify list values render correctly.
-
-### URL Matcher
-- Given exact URL and exact pattern, verify match.
-- Given URL and wildcard pattern (`*`), verify single-segment match.
-- Given URL and double-wildcard pattern (`**`), verify multi-segment match.
-- Given URL and non-matching pattern, verify nil.
-- Given multiple page configs, verify first match is returned.
-- Edge cases: trailing slashes, query parameters, fragments.
-
-## Out of Scope
-
-The following are explicitly out of scope for the MVP and are parked for future iterations:
-
-- **Transform/transmutation nodes** -- no post-extraction data transformation. Selmer receives raw extracted strings/lists.
-- **BNF/grammar-based parsing** -- no recursive parsing of extracted values.
-- **Popup or options page UI** -- config is managed via EDN file import/export only.
-- **Built-in config editor with live preview** -- no reactive preview of templates.
-- **Direct input field injection** -- output is clipboard only.
-- **API call output targets** -- no HTTP requests triggered by templates.
-- **URL-based config sync** -- no remote grimoire fetching.
-- **Firefox support** -- Chrome only.
-- **Custom Chromium build for REPL** -- development uses shadow-cljs hot-reload only.
-- **Local MCP-like server** -- no external tool integration.
-- **Configurable toast/notification preferences** -- hardcoded toast behavior.
-- **Chrome `commands` API integration** -- keybinds are handled entirely in the content script.
-- **Cross-page data caching / knowledge base** -- no extraction results persist across page navigations.
-- **Clipboard-to-template deconstruction (monoid composition)** -- no parsing clipboard content to merge with template values.
-- **WebRequest interceptors** -- no network-level data extraction.
+### Out of Scope (Parked)
+- Reactive/Event-driven triggers (local storage watch, DOM mutation).
+- Full template engines (Selmer/Nunjucks).
+- URL-based config sync.
 
 ## Further Notes
 
