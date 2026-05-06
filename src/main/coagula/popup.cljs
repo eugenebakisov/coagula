@@ -29,22 +29,51 @@
 ;; Event handlers
 ;; ---------------------------------------------------------------------------
 
-(defn- on-input [e]
-  (let [v (.. e -target -value)]
-    (js/localStorage.setItem "coagula_draft" v)
-    (swap! popup-state st/set-config v)))
+(defonce preview-timer (atom nil))
 
-(defn- on-toggle-auto []
-  (swap! popup-state st/toggle-auto-preview)
-  (js/localStorage.setItem "coagula_auto_preview" (str (:auto-preview? @popup-state))))
+(defn- schedule-preview []
+  (when-let [t @preview-timer]
+    (js/clearTimeout t))
+  (reset! preview-timer
+          (js/setTimeout
+           (fn []
+             (let [{:keys [config auto-preview?]} @popup-state]
+               (when auto-preview?
+                 ;; Instead of calling on-preview directly, we declare it above
+                 ;; or just implement the body here to avoid forward-declaration issues
+                 (let [{:keys [tab config]} @popup-state]
+                   (when (and tab (:id tab))
+                     (swap! popup-state st/preview-pending)
+                     (-> (sw/try! (:id tab) (:url tab) config)
+                         (.then  #(if (:error %)
+                                    (swap! popup-state st/preview-error (:message %))
+                                    (swap! popup-state st/preview-ok %)))
+                         (.catch #(swap! popup-state st/preview-error (str %)))))))))
+           500)))
 
 (defn- on-preview []
   (let [{:keys [tab config]} @popup-state]
     (when (and tab (:id tab))
       (swap! popup-state st/preview-pending)
       (-> (sw/try! (:id tab) (:url tab) config)
-          (.then  #(swap! popup-state st/preview-ok %))
+          (.then  #(if (:error %)
+                     (swap! popup-state st/preview-error (:message %))
+                     (swap! popup-state st/preview-ok %)))
           (.catch #(swap! popup-state st/preview-error (str %)))))))
+
+(defn- on-input [e]
+  (let [v (.. e -target -value)]
+    (js/localStorage.setItem "coagula_draft" v)
+    (swap! popup-state st/set-config v)
+    (when (:auto-preview? @popup-state)
+      (schedule-preview))))
+
+(defn- on-toggle-auto []
+  (swap! popup-state st/toggle-auto-preview)
+  (let [auto? (:auto-preview? @popup-state)]
+    (js/localStorage.setItem "coagula_auto_preview" (str auto?))
+    (when auto?
+      (schedule-preview))))
 
 (defn- on-apply []
   (-> (sw/import! (:config @popup-state))
