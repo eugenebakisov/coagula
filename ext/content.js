@@ -211,7 +211,26 @@
         } else if (type === "static") {
           out[name] = val;
         } else if (type === "clipboard") {
-          out[name] = await navigator.clipboard.readText();
+          try {
+            out[name] = await navigator.clipboard.readText();
+          } catch (clipErr) {
+            // Fallback for when document lacks focus (e.g., popup is open)
+            try {
+              const textarea = document.createElement("textarea");
+              textarea.style.position = "fixed";
+              textarea.style.opacity = "0";
+              document.body.appendChild(textarea);
+              textarea.select();
+              const success = document.execCommand("paste");
+              const text = textarea.value;
+              document.body.removeChild(textarea);
+              if (!success) throw new Error("execCommand('paste') failed");
+              out[name] = text;
+            } catch (fallbackErr) {
+              console.warn("[coagula] clipboard read failed:", clipErr, fallbackErr);
+              out[name] = null;
+            }
+          }
         } else if (type === "modal") {
           const result = await showModalPrompt(name, val, defVal, description);
           out[name] = result;

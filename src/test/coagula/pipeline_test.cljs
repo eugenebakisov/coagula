@@ -210,7 +210,8 @@
   (let [inputs {:title {:css "h1"}
                 :names {:css ".name" :multi true :take [:prop "textContent"]}
                 :url   {:url :current}
-                :stat  {:static "hello"}}
+                :stat  {:static "hello"}
+                :clip  {:clipboard :read}}
         descriptors (p/compile-inputs inputs)
         by-name (into {} (map (juxt :name identity) descriptors))]
     
@@ -224,4 +225,7 @@
            (by-name "url")))
     
     (is (= {:name "stat" :type "static" :val "hello"}
-           (by-name "stat")))))
+           (by-name "stat")))
+    
+    (is (= {:name "clip" :type "clipboard"}
+           (by-name "clip")))))
