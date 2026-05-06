@@ -30,10 +30,13 @@
 ;; ---------------------------------------------------------------------------
 
 (defn- on-input [e]
-  (swap! popup-state st/set-config (.. e -target -value)))
+  (let [v (.. e -target -value)]
+    (js/localStorage.setItem "coagula_draft" v)
+    (swap! popup-state st/set-config v)))
 
 (defn- on-toggle-auto []
-  (swap! popup-state st/toggle-auto-preview))
+  (swap! popup-state st/toggle-auto-preview)
+  (js/localStorage.setItem "coagula_auto_preview" (str (:auto-preview? @popup-state))))
 
 (defn- on-preview []
   (let [{:keys [tab config]} @popup-state]
@@ -45,11 +48,14 @@
 
 (defn- on-apply []
   (-> (sw/import! (:config @popup-state))
-      (.then #(swap! popup-state st/set-applied (:config @popup-state)))))
+      (.then #(do
+                (js/localStorage.removeItem "coagula_draft")
+                (swap! popup-state st/set-applied (:config @popup-state))))))
 
 (defn- on-export []
   (-> (sw/export!)
       (.then #(let [pretty (pprint-edn %)]
+                (js/localStorage.removeItem "coagula_draft")
                 (swap! popup-state st/set-applied pretty)
                 (swap! popup-state st/set-config  pretty)))))
 
@@ -69,8 +75,9 @@
                         :flows      [{:name    :copy-url
                                       :trigger {:manual true}
                                       :outputs [{:clipboard :res}]}]}
-            new-config (update base :pages (fnil conj []) new-page)]
-        (swap! popup-state st/set-config (pprint-edn (pr-str new-config)))))))
+            new-config (pprint-edn (pr-str (update base :pages (fnil conj []) new-page)))]
+        (js/localStorage.setItem "coagula_draft" new-config)
+        (swap! popup-state st/set-config new-config)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Sub-views
@@ -160,9 +167,19 @@
   (let [el (js/document.getElementById "app")]
     (add-watch popup-state ::render
                (fn [_ _ _ s] (r/render el (view s)))))
+  
+  (when (= "true" (js/localStorage.getItem "coagula_auto_preview"))
+    (swap! popup-state assoc :auto-preview? true))
+
   (-> (sw/active-tab!)
       (.then #(swap! popup-state st/set-tab %)))
-  (on-export))
+  
+  (-> (sw/export!)
+      (.then #(let [pretty (pprint-edn %)]
+                (swap! popup-state st/set-applied pretty)
+                (if-let [draft (js/localStorage.getItem "coagula_draft")]
+                  (swap! popup-state st/set-config draft)
+                  (swap! popup-state st/set-config pretty))))))
 
 (comment
   (swap! popup-state st/set-config
