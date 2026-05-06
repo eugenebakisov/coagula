@@ -233,35 +233,24 @@
 (defn try-pages-data
   "Pure: given a vector of matching pages (declared order) and a vector
    of result-maps aligned to those pages, return the structure consumed
-   by the popup's Try-it pane.
-
-   Shape:
-     [{:url  \"...\"
-       :flows
-       [{:name     :review-request
-         :keybind  \"ctrl+shift+1\"
-         :shadowed false
-         :outputs  [{:type :clipboard :text \"...\"}]}]}]"
+   by the popup's Try-it pane."
   [pages results-per-page]
-  (let [seen-keybinds (atom #{})]
-    (->> pages
-         (map-indexed
-           (fn [idx page]
-             (let [results (nth results-per-page idx {})]
-               {:url (:url page)
-                :flows
-                (mapv
-                  (fn [f]
-                    (let [kb        (-> f :trigger :keybind)
-                          shadowed? (contains? @seen-keybinds kb)
-                          msgs      (eval-flow page f results)]
-                      (swap! seen-keybinds conj kb)
-                      {:name     (:name f)
-                       :keybind  kb
-                       :shadowed shadowed?
-                       :outputs  msgs}))
-                  (:flows page))})))
-         vec)))
+  (->> pages
+       (map-indexed
+         (fn [idx page]
+           (let [results (nth results-per-page idx {})]
+             {:url (:url page)
+              :flows
+              (mapv
+                (fn [f]
+                  (let [kb        (-> f :trigger :keybind)
+                        msgs      (eval-flow page f results)]
+                    {:name     (:name f)
+                     :keybind  kb
+                     :shadowed false
+                     :outputs  msgs}))
+                (:flows page))})))
+       vec))
 
 (defn ^:private extract-from-tab!
   "Send one extract message per page in parallel; resolve to a JS array
@@ -301,16 +290,16 @@
             (fn [tab]
               (let [url      (some-> tab .-url)
                     config   @config/state
-                    page     (config/page-for-url config url)
-                    flow     (some #(when (= (name (:name %)) flow-name) %)
-                                   (:flows page))]
-                (when (and page flow)
-                  (let [cfg (merge-flow-config page flow)]
-                    (send-to-tab!
-                      tab-id
-                      {:type   :extract
-                       :inputs (compile-inputs (:inputs cfg))}
-                      (fn [resp]
-                        (let [results (some-> resp (.-results) (js->clj :keywordize-keys false))]
-                          (doseq [msg (eval-flow page flow results)]
-                            (send-to-tab! tab-id msg (fn [])))))))))))))
+                    pages    (config/pages-for-url config url)]
+                (doseq [page pages]
+                  (let [flows (filter #(= (name (:name %)) flow-name) (:flows page))]
+                    (doseq [flow flows]
+                      (let [cfg (merge-flow-config page flow)]
+                        (send-to-tab!
+                          tab-id
+                          {:type   :extract
+                           :inputs (compile-inputs (:inputs cfg))}
+                          (fn [resp]
+                            (let [results (some-> resp (.-results) (js->clj :keywordize-keys false))]
+                              (doseq [msg (eval-flow page flow results)]
+                                (send-to-tab! tab-id msg (fn [])))))))))))))))

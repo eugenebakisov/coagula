@@ -46,9 +46,10 @@
         false)
 
       "activate"
-      (let [tab-id   (some-> sender .-tab .-id)
-            flow-name (.-flow msg)]
-        (pipeline/activate! tab-id flow-name)
+      (let [tab-id (some-> sender .-tab .-id)
+            flows  (js->clj (.-flows msg))]
+        (doseq [flow-name flows]
+          (pipeline/activate! tab-id flow-name))
         false)
 
       "run-flow"

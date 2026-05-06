@@ -59,9 +59,9 @@
 
     if (exactMatch) {
       event.preventDefault();
-      const flow = bindings.get(exactMatch);
+      const flows = bindings.get(exactMatch);
       resetChord();
-      SW.sendMessage({ type: "activate", flow: flow });
+      SW.sendMessage({ type: "activate", flows: flows });
     } else if (isPrefix) {
       event.preventDefault();
       if (chordTimer) clearTimeout(chordTimer);
@@ -74,9 +74,9 @@
       for (const bindStr of bindings.keys()) {
         if (bindStr === newStr) {
           event.preventDefault();
-          const flow = bindings.get(newStr);
+          const flows = bindings.get(newStr);
           resetChord();
-          SW.sendMessage({ type: "activate", flow: flow });
+          SW.sendMessage({ type: "activate", flows: flows });
           return;
         } else if (bindStr.startsWith(newStr + " ")) {
           event.preventDefault();
@@ -103,7 +103,10 @@
       return;
     }
     for (const { keybind, flowName } of resp) {
-      bindings.set(keybind, flowName);
+      if (!bindings.has(keybind)) {
+        bindings.set(keybind, []);
+      }
+      bindings.get(keybind).push(flowName);
     }
     if (bindings.size > 0 && !keyListenerActive) {
       // Use keydown instead of keyup for better modifier handling
