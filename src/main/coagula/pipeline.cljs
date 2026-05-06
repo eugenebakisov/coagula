@@ -218,3 +218,88 @@
                 :variant :error}]
               (let [new-ctx (merge ctx {k (:match res)} (:groups res))]
                 (recur (rest keys-to-eval) new-ctx)))))))))
+
+(defn try-pages-data
+  "Pure: given a vector of matching pages (declared order) and a vector
+   of result-maps aligned to those pages, return the structure consumed
+   by the popup's Try-it pane.
+
+   Shape:
+     [{:url  \"...\"
+       :flows
+       [{:name     :review-request
+         :keybind  \"ctrl+shift+1\"
+         :shadowed false
+         :outputs  [{:type :clipboard :text \"...\"}]}]}]"
+  [pages results-per-page]
+  (let [seen-keybinds (atom #{})]
+    (->> pages
+         (map-indexed
+           (fn [idx page]
+             (let [results (nth results-per-page idx {})]
+               {:url (:url page)
+                :flows
+                (mapv
+                  (fn [f]
+                    (let [kb        (-> f :trigger :keybind)
+                          shadowed? (contains? @seen-keybinds kb)
+                          msgs      (eval-flow page f results)]
+                      (swap! seen-keybinds conj kb)
+                      {:name     (:name f)
+                       :keybind  kb
+                       :shadowed shadowed?
+                       :outputs  msgs}))
+                  (:flows page))})))
+         vec)))
+
+(defn ^:private extract-from-tab!
+  "Send one extract message per page in parallel; resolve to a JS array
+   of `results` objects aligned with `pages`."
+  [tab-id pages]
+  (js/Promise.all
+    (into-array
+      (map (fn [page]
+             (let [all-inputs (apply merge (:inputs page) (map :inputs (:flows page)))]
+               (js/Promise.
+                 (fn [resolve _reject]
+                   (send-to-tab!
+                     tab-id
+                     {:type   :extract
+                      :inputs (compile-inputs all-inputs)}
+                     (fn [resp]
+                       (resolve (or (some-> ^js resp .-results) #js {}))))))))
+           pages))))
+
+(defn try-tab!
+  "Promise-returning entry point used by the SW's `try` message handler."
+  [tab-id url config]
+  (let [pages (config/pages-for-url config url)]
+    (if (empty? pages)
+      (js/Promise.resolve (clj->js {:url url :matches []}))
+      (-> (extract-from-tab! tab-id pages)
+          (.then (fn [^js results-array]
+                   (let [results (mapv #(js->clj % :keywordize-keys false)
+                                       (array-seq results-array))
+                         data    (try-pages-data pages results)]
+                     (clj->js {:url url :matches data}))))))))
+
+(defn activate!
+  [tab-id flow-name]
+  (-> js/chrome .-tabs
+      (.get tab-id
+            (fn [tab]
+              (let [url      (some-> tab .-url)
+                    config   @config/state
+                    page     (config/page-for-url config url)
+                    flow     (some #(when (= (name (:name %)) flow-name) %)
+                                   (:flows page))]
+                (when (and page flow)
+                  (let [cfg (merge-flow-config page flow)]
+                    (send-to-tab!
+                      tab-id
+                      {:type   :extract
+                       :inputs (compile-inputs (:inputs cfg))}
+                      (fn [resp]
+                        (let [results (some-> resp (.-results) (js->clj :keywordize-keys false))]
+                          (doseq [msg (eval-flow page flow results)]
+                            (send-to-tab! tab-id msg (fn [])))))))))))))

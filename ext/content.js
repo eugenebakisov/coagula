@@ -4,12 +4,6 @@
 //   * MV3 forbids ES-module content scripts, so this file is loaded as a
 //     classic script outside the shadow-cljs build.
 //   * Kept tiny. All real logic lives in the service worker.
-//
-// Responsibilities:
-//   1. On document_start, poll for URL changes (SPA navigation).
-//   2. Register keyup listeners for keybinds that apply to this URL.
-//   3. On match, ask the SW to activate the named template.
-//   4. Service the SW's follow-up requests: extract / clipboard / toast.
 
 (() => {
   "use strict";
@@ -18,10 +12,15 @@
 
   // ---- Keybind registration ---------------------------------------------
 
-  const bindings = new Map();
+  const bindings = new Map(); // keybind -> flowName
   let keyListenerActive = false;
+  let chordState = [];
+  let chordTimer = null;
 
   function keybindOf(event) {
+    // Only process actual keys, not solitary modifiers
+    if (["Control", "Shift", "Alt", "Meta"].includes(event.key)) return null;
+
     const parts = [];
     if (event.ctrlKey)  parts.push("ctrl");
     if (event.metaKey)  parts.push("meta");
@@ -31,32 +30,87 @@
     return parts.join("+");
   }
 
+  function resetChord() {
+    chordState = [];
+    if (chordTimer) {
+      clearTimeout(chordTimer);
+      chordTimer = null;
+    }
+  }
+
   function onKey(event) {
     const k = keybindOf(event);
-    const tpl = bindings.get(k);
-    if (!tpl) return;
-    event.preventDefault();
-    SW.sendMessage({ type: "activate", template: tpl });
+    if (!k) return;
+
+    chordState.push(k);
+    const currentStr = chordState.join(" ");
+
+    let exactMatch = null;
+    let isPrefix = false;
+
+    for (const bindStr of bindings.keys()) {
+      if (bindStr === currentStr) {
+        exactMatch = bindStr;
+        break;
+      } else if (bindStr.startsWith(currentStr + " ")) {
+        isPrefix = true;
+      }
+    }
+
+    if (exactMatch) {
+      event.preventDefault();
+      const flow = bindings.get(exactMatch);
+      resetChord();
+      SW.sendMessage({ type: "activate", flow: flow });
+    } else if (isPrefix) {
+      event.preventDefault();
+      if (chordTimer) clearTimeout(chordTimer);
+      chordTimer = setTimeout(resetChord, 1000);
+    } else {
+      // Check if the single key itself is a match/prefix (restarting the chord)
+      resetChord();
+      chordState.push(k);
+      const newStr = k;
+      for (const bindStr of bindings.keys()) {
+        if (bindStr === newStr) {
+          event.preventDefault();
+          const flow = bindings.get(newStr);
+          resetChord();
+          SW.sendMessage({ type: "activate", flow: flow });
+          return;
+        } else if (bindStr.startsWith(newStr + " ")) {
+          event.preventDefault();
+          chordTimer = setTimeout(resetChord, 1000);
+          return;
+        }
+      }
+      resetChord();
+    }
   }
 
   async function registerKeybinds() {
     bindings.clear();
+    resetChord();
+    
+    // We send {type: "keybinds"} but SW will return [{keybind, flowName}] now
     const resp = await SW.sendMessage({ type: "keybinds", url: location.href });
+    
     if (!resp || !Array.isArray(resp)) {
       if (keyListenerActive) {
-        window.removeEventListener("keyup", onKey, true);
+        window.removeEventListener("keydown", onKey, true);
         keyListenerActive = false;
       }
       return;
     }
-    for (const { keybind, templateName } of resp) {
-      bindings.set(keybind, templateName);
+    for (const { keybind, flowName } of resp) {
+      bindings.set(keybind, flowName);
     }
     if (bindings.size > 0 && !keyListenerActive) {
-      window.addEventListener("keyup", onKey, true);
+      // Use keydown instead of keyup for better modifier handling
+      window.addEventListener("keydown", onKey, true);
       keyListenerActive = true;
     } else if (bindings.size === 0 && keyListenerActive) {
-      window.removeEventListener("keyup", onKey, true);
+      window.removeEventListener("keydown", onKey, true);
       keyListenerActive = false;
     }
   }
@@ -75,21 +129,92 @@
     }
   }
 
-  function handleExtract(msg, sendResponse) {
+  function showModalPrompt(name, promptText, defaultVal, description) {
+    return new Promise((resolve) => {
+      const overlay = document.createElement("div");
+      Object.assign(overlay.style, {
+        position: "fixed", top: "0", left: "0", width: "100%", height: "100%",
+        background: "rgba(0,0,0,0.5)", zIndex: 2147483647,
+        display: "flex", alignItems: "center", justifyContent: "center"
+      });
+
+      const dialog = document.createElement("div");
+      Object.assign(dialog.style, {
+        background: "white", padding: "20px", borderRadius: "8px",
+        boxShadow: "0 4px 12px rgba(0,0,0,0.15)", width: "300px",
+        fontFamily: "system-ui, sans-serif", color: "#333"
+      });
+
+      const label = document.createElement("div");
+      label.textContent = name;
+      label.style.fontWeight = "bold";
+      label.style.marginBottom = "8px";
+
+      const desc = document.createElement("div");
+      desc.textContent = promptText + (description ? ` (${description})` : "");
+      desc.style.fontSize = "12px";
+      desc.style.color = "#666";
+      desc.style.marginBottom = "12px";
+
+      const input = document.createElement("input");
+      input.type = "text";
+      input.value = defaultVal || "";
+      Object.assign(input.style, {
+        width: "100%", padding: "8px", boxSizing: "border-box",
+        border: "1px solid #ccc", borderRadius: "4px", marginBottom: "16px"
+      });
+
+      const btnRow = document.createElement("div");
+      btnRow.style.display = "flex";
+      btnRow.style.justifyContent = "flex-end";
+      btnRow.style.gap = "8px";
+
+      const cancelBtn = document.createElement("button");
+      cancelBtn.textContent = "Cancel";
+      cancelBtn.onclick = () => { overlay.remove(); resolve(null); };
+
+      const okBtn = document.createElement("button");
+      okBtn.textContent = "OK";
+      okBtn.style.fontWeight = "bold";
+      okBtn.onclick = () => { overlay.remove(); resolve(input.value); };
+
+      input.onkeydown = (e) => {
+        if (e.key === "Enter") { e.preventDefault(); okBtn.click(); }
+        if (e.key === "Escape") { e.preventDefault(); cancelBtn.click(); }
+      };
+
+      btnRow.append(cancelBtn, okBtn);
+      dialog.append(label, desc, input, btnRow);
+      overlay.appendChild(dialog);
+      document.body.appendChild(overlay);
+      input.focus();
+    });
+  }
+
+  async function handleExtract(msg, sendResponse) {
     const out = {};
-    for (const { name, type, val, multi, take } of msg.selectors) {
+    for (const inputDef of msg.inputs) {
+      const { name, type, val, multi, take, default: defVal, description } = inputDef;
       try {
-        if (type === "current-url") {
+        if (type === "url") {
           out[name] = location.href;
-        } else if (type === "selector") {
+        } else if (type === "css") {
           if (multi) {
             out[name] = Array.from(document.querySelectorAll(val))
               .map(el => projectElement(el, take));
           } else {
             out[name] = projectElement(document.querySelector(val), take);
           }
+        } else if (type === "static") {
+          out[name] = val;
+        } else if (type === "clipboard") {
+          out[name] = await navigator.clipboard.readText();
+        } else if (type === "modal") {
+          const result = await showModalPrompt(name, val, defVal, description);
+          out[name] = result;
         }
       } catch (e) {
+        console.warn("[coagula] extract error for", name, e);
         out[name] = null;
       }
     }
@@ -102,6 +227,24 @@
     } catch (e) {
       showToast("Clipboard write failed: " + e.message, "error");
     }
+  }
+
+  function handleFill(msg) {
+    const el = document.querySelector(msg.css);
+    if (!el) {
+      showToast("Element not found: " + msg.css, "error");
+      return;
+    }
+    if (el.type === "checkbox" || el.type === "radio") {
+      el.checked = !!msg.text;
+    } else if (el.tagName === "SELECT" || el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
+      el.value = msg.text || "";
+    } else {
+      el.textContent = msg.text || "";
+    }
+    // Trigger events so the page knows it changed
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
   function showToast(text, variant) {
@@ -120,6 +263,7 @@
       boxShadow:     "0 2px 8px rgba(0,0,0,0.2)",
       zIndex:        2147483647,
       pointerEvents: "none",
+      whiteSpace:    "pre-wrap"
     });
     document.documentElement.appendChild(el);
     setTimeout(() => el.remove(), 2000);
@@ -127,9 +271,13 @@
 
   SW.onMessage.addListener((msg, _sender, sendResponse) => {
     switch (msg && msg.type) {
-      case "extract":   handleExtract(msg, sendResponse); return true;
+      case "extract":   
+        // We use .then because handleExtract is async
+        handleExtract(msg, sendResponse); 
+        return true; 
       case "clipboard": handleClipboard(msg);             return false;
       case "toast":     showToast(msg.text, msg.variant); return false;
+      case "fill":      handleFill(msg);                  return false;
       default:                                            return false;
     }
   });

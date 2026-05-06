@@ -27,21 +27,21 @@
                (if (empty? matches)
                  [:div.status.muted "no matches for this URL"]
                  [:div.preview
-                  (for [{:keys [pattern templates shadowed]} matches]
+                  (for [{:keys [url flows]} matches]
                     [:div.match
-                     [:div.match-pattern pattern]
-                     (for [template templates]
+                     [:div.match-pattern url]
+                     (for [flow flows]
                        [:div.template
                         [:div.template-head
-                         [:span.name (:name template)]
-                         [:span.keybind (str "→ " (:keybind template))]
-                         (when shadowed
-                           [:span.badge.shadowed "shadowed"])
-                         (when (:error template)
-                           [:span.badge.err "error"])]
-                        (if (:error template)
-                          [:div.body.error (str (:error template))]
-                          [:pre.body (:ok template)])])]) ]))))
+                         [:span.name (:name flow)]
+                         [:span.keybind (str "→ " (:keybind flow))]
+                         (when (:shadowed flow)
+                           [:span.badge.shadowed "shadowed"])]
+                        (for [out (:outputs flow)]
+                          (if (= "error" (:variant out))
+                            [:div.body.error (str (:type out) ": " (:text out))]
+                            [:pre.body (str (:type out) ": " (:text out)
+                                            (when (:css out) (str " -> " (:css out))))]))])]) ]))))
 
 (defn- on-input [e]
   (let [v (.. e -target -value)]
@@ -144,31 +144,22 @@
   (swap! popup-state st/set-config
          (pr-str
           {:pages
-           [{:pattern "https://a.yandex-team.ru/review/*/details"
-             :extractions {:title {:selector "#root > div.AsideHeader-module__gn-aside-header___Z0Sa7.AsideHeader-module__gn-aside-header_compact___z-nL-.nv-aside-header.sidebar-nav.sidebar-nav_desktop > div > div.AsideHeader-module__gn-aside-header__content___4-mBl > div > div > div > div > div > section.review-head-summary.review-head__summary > div.review-head-summary__text-status > div.yc-editable-text > div > div > h2"}}
-             :templates [{:name :pr-title
-                          :keybind "ctrl+shift+1"
-                          :body "PR: [{{title}}]\n\nOkie?"
-                          }]
-
-             }]}
-          ) )
+           [{:url "https://a.yandex-team.ru/review/*/details"
+             :inputs {:title {:css "h2"}}
+             :flows [{:name :pr-title
+                      :trigger {:keybind "ctrl+shift+1"}
+                      :transforms {:res {:template "PR: [{{title}}]\n\nOkie?"}}
+                      :outputs [{:clipboard :res}]}]}]}))
 
   (try-read-edn-string (str "}" (:config @popup-state)) )
 
   (try-read-edn-string
    (pr-str
     {:pages
-     [{:pattern "https://a.yandex-team.ru/review/*/details"
-       :extractions {:title {:selector "#root > div.AsideHeader-module__gn-aside-header___Z0Sa7.AsideHeader-module__gn-aside-header_compact___z-nL-.nv-aside-header.sidebar-nav.sidebar-nav_desktop > div > div.AsideHeader-module__gn-aside-header__content___4-mBl > div > div > div > div > div > section.review-head-summary.review-head__summary > div.review-head-summary__text-status > div.yc-editable-text > div > div > h2"}}
-       :templates [{:name :pr-title
-                    :keybind "ctrl+shift+1"
-                    :body "PR: [{{title}}]\n\nOkie?"
-                    }]
-
-       }]}
-    )
-   )
+     [{:url "https://example.com"
+       :flows [{:name :test
+                :trigger {:keybind "ctrl+1"}
+                :outputs [{:toast :test}]}]}]}))
 
   ;
   )

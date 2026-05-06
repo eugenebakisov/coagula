@@ -36,6 +36,19 @@
         (is (re-find #"clean" text))
         (is (re-find #"url"   text))))))
 
+(deftest e2e-static-input-flow
+  (let [static-page {:url "https://example.com/*"
+                     :inputs {:msg {:static "hello world"}}
+                     :transforms {:upper {:template "{{msg}}!"}}
+                     :flows [{:name :stat
+                              :trigger {:keybind "ctrl+s"}
+                              :outputs [{:clipboard :upper}]}]}
+        flow (first (:flows static-page))
+        msgs (p/eval-flow static-page flow {"msg" "hello world"})]
+    (is (= 1 (count msgs)))
+    (is (= :clipboard (:type (first msgs))))
+    (is (= "hello world!" (:text (first msgs))))))
+
 (deftest compile-inputs-descriptor-format
   (let [inputs {:title {:css "h1"}
                 :names {:css ".name" :multi true :take [:prop "textContent"]}

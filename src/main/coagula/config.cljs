@@ -106,8 +106,10 @@
        (filterv (fn [page]
                   (url-matcher/match? (:url page) url)))))
 
-(defn flows-for-url
-  "Return all flows matching a url across all matching pages."
+(defn keybinds-for-url
+  "List of {:keybind ... :flowName ...} for the pages matching `url`."
   [config url]
   (let [pages (pages-for-url config url)]
-    (mapcat :flows pages)))
+    (mapv (fn [f] {:keybind (-> f :trigger :keybind)
+                   :flowName (name (:name f))})
+          (mapcat :flows pages))))

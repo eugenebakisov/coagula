@@ -47,8 +47,8 @@
 
       "activate"
       (let [tab-id   (some-> sender .-tab .-id)
-            template (.-template msg)]
-        (pipeline/activate! tab-id template)
+            flow-name (.-flow msg)]
+        (pipeline/activate! tab-id flow-name)
         false)
 
       "import"
