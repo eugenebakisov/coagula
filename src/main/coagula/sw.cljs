@@ -53,9 +53,17 @@
         false)
 
       "run-flow"
-      (let [tab-id (.-tabId msg)
-            flow-name (.-flow msg)]
-        (pipeline/activate! tab-id flow-name)
+      (let [tab-id    (.-tabId msg)
+            flow-name (.-flow msg)
+            edn-str   (.-config msg)]
+        (if edn-str
+          ;; Draft config supplied by the popup -- parse and use it.
+          (let [{:keys [error] cfg :ok} (config/parse edn-str)]
+            (if error
+              (js/console.warn "[coagula] run-flow: draft config invalid, using saved")
+              (pipeline/activate! tab-id flow-name cfg)))
+          ;; No draft -- fall back to persisted config.
+          (pipeline/activate! tab-id flow-name))
         false)
 
       "import"

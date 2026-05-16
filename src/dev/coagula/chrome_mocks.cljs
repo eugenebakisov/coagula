@@ -12,10 +12,11 @@
      (m/dispatch! {:type \"keybinds\" :url \"https://example.com\"})")
 
 (defonce state
-  (atom {:storage   {}
-         :messages  []        ;; log of messages sent SW -> CS
-         :listeners []        ;; CS -> SW handlers (we play the role of CS)
-         :tabs      {}}))     ;; tab-id -> {:url ...}
+  (atom {:storage            {}
+         :messages           []        ;; log of messages sent SW -> CS
+         :listeners          []        ;; CS -> SW handlers (we play the role of CS)
+         :tabs               {}        ;; tab-id -> {:url ...}
+         :storage-listeners  []}))     ;; chrome.storage.onChanged handlers
 
 ;; ---------------------------------------------------------------------------
 ;; chrome.storage.local
@@ -28,9 +29,18 @@
       (clj->js (select-keys s ks)))))
 
 (defn ^:private storage-set [^js obj]
-  (swap! state update :storage
-         merge (js->clj obj :keywordize-keys false))
-  (js/Promise.resolve))
+  (let [new-entries (js->clj obj :keywordize-keys false)
+        old-storage (:storage @state)]
+    (swap! state update :storage merge new-entries)
+    ;; Fire storage.onChanged listeners with Chrome-style changes object
+    (let [changes (reduce-kv
+                    (fn [acc k v]
+                      (let [old-val (get old-storage k)]
+                        (assoc acc k {:oldValue old-val :newValue v})))
+                    {} new-entries)]
+      (doseq [listener (:storage-listeners @state)]
+        (listener (clj->js changes) "local")))
+    (js/Promise.resolve)))
 
 ;; ---------------------------------------------------------------------------
 ;; chrome.runtime onMessage
@@ -75,10 +85,14 @@
 ;; Install
 ;; ---------------------------------------------------------------------------
 
+(defn ^:private add-storage-listener [f]
+  (swap! state update :storage-listeners conj f))
+
 (defn ^:private install! []
   (let [chrome
-        #js {:storage  #js {:local #js {:get storage-get
-                                        :set storage-set}}
+        #js {:storage  #js {:local     #js {:get storage-get
+                                            :set storage-set}
+                            :onChanged #js {:addListener add-storage-listener}}
              :runtime  #js {:onMessage   #js {:addListener add-listener}
                             :sendMessage (fn [msg cb]
                                            (-> (dispatch! (js->clj msg :keywordize-keys true))

@@ -17,7 +17,8 @@
     (assoc spec :type type-key)))
 
 (def ^:private input-types #{:css :url :modal :clipboard :static})
-(def ^:private transform-types #{:regex :lookup :dedupe :join :replace :split :template})
+(def ^:private transform-types #{:regex :lookup :dedupe :join :replace :split :template
+                                  :config_lookup :config_keys :upcase :downcase :filter})
 (def ^:private output-types #{:clipboard :toast :fill})
 
 (defn normalize-input [spec] (normalize-spec spec input-types))
@@ -76,6 +77,12 @@
     :split    #{(:split norm-spec)}
     :template (let [{:keys [required optional]} (template/classify-vars (:template norm-spec))]
                 (set/union required optional))
+    :config_lookup (set (filter keyword? (:config_lookup norm-spec)))
+    :config_keys   (set (filter keyword? (:config_keys norm-spec)))
+    :upcase        #{(:upcase norm-spec)}
+    :downcase      #{(:downcase norm-spec)}
+    :filter        (cond-> #{(:filter norm-spec)}
+                     (:prefix-of norm-spec) (conj (:prefix-of norm-spec)))
     #{}))
 
 (defn toposort
@@ -112,8 +119,44 @@
     (mapv f val)
     (f val)))
 
+;; ---------------------------------------------------------------------------
+;; config_lookup helpers
+;; ---------------------------------------------------------------------------
+
+(defn ^:private keywordize-segment
+  "Coerce value to keyword for get-in path usage."
+  [v]
+  (cond
+    (keyword? v) v
+    (string? v)  (keyword v)
+    :else        (keyword (str v))))
+
+(defn ^:private resolve-segment
+  "Resolve one path segment. Keyword = context ref, string = literal.
+   Both keywordized for get-in."
+  [seg context]
+  (if (keyword? seg)
+    (let [v (get context seg)]
+      (if (sequential? v)
+        (mapv keywordize-segment v)
+        (keywordize-segment v)))
+    (keywordize-segment seg)))
+
+(defn ^:private expand-paths
+  "Cartesian expand resolved segments. Vectors at any position multiply paths."
+  [segments]
+  (reduce
+    (fn [paths seg]
+      (if (sequential? seg)
+        (vec (for [p paths, s seg] (conj p s)))
+        (mapv #(conj % seg) paths)))
+    [[]]
+    segments))
+
+;; ---------------------------------------------------------------------------
+
 (defn ^:private eval-transform
-  [norm-spec context]
+  [norm-spec context config]
   (case (:type norm-spec)
     :regex
     (let [input-val (get context (:regex norm-spec))
@@ -187,7 +230,47 @@
     (let [res (template/render (:template norm-spec) context)]
       (if (:ok res)
         {:match (:ok res)}
-        {:error (:error res)}))))
+        {:error (:error res)}))
+
+    :config_lookup
+    (let [path      (:config_lookup norm-spec)
+          resolved  (mapv #(resolve-segment % context) path)
+          expanded? (some sequential? resolved)
+          paths     (expand-paths resolved)
+          results   (mapv #(get-in config %) paths)]
+      (if expanded?
+        {:match (reduce (fn [acc r]
+                          (if (sequential? r) (into acc r) (conj acc r)))
+                        [] results)}
+        {:match (first results)}))
+
+    :config_keys
+    (let [path      (:config_keys norm-spec)
+          resolved  (mapv #(resolve-segment % context) path)
+          paths     (expand-paths resolved)
+          results   (mapv #(let [m (get-in config %)]
+                             (when (map? m) (mapv name (keys m))))
+                          paths)]
+      {:match (vec (mapcat (fn [r] (or r [])) results))})
+
+    :upcase
+    (let [input-val (get context (:upcase norm-spec))]
+      {:match (auto-map input-val #(some-> % str str/upper-case))})
+
+    :downcase
+    (let [input-val (get context (:downcase norm-spec))]
+      {:match (auto-map input-val #(some-> % str str/lower-case))})
+
+    :filter
+    (let [input-val (get context (:filter norm-spec))]
+      (cond
+        (:prefix-of norm-spec)
+        (let [target (str (get context (:prefix-of norm-spec)))]
+          {:match (if (sequential? input-val)
+                    (vec (filter #(str/starts-with? target (str %)) input-val))
+                    (when (str/starts-with? target (str input-val))
+                      input-val))})
+        :else {:match input-val}))))
 
 (defn ^:private results->context
   [inputs results]
@@ -196,8 +279,9 @@
           [k (get results (name k))])))
 
 (defn eval-flow
-  "Evaluates a flow given extracted results. Returns output messages."
-  [page flow results]
+  "Evaluates a flow given extracted results and the full config.
+   Returns output messages."
+  [page flow results config]
   (let [cfg (merge-flow-config page flow)
         inputs (:inputs cfg)
         context (results->context inputs results)
@@ -222,7 +306,7 @@
           
           (let [k (first keys-to-eval)
                 spec (normalize-transform (get transforms k))
-                res (eval-transform spec ctx)]
+                res (eval-transform spec ctx config)]
             (if (:error res)
               [{:type :toast 
                 :text (str "Template error: " (str/join ", " (map name (:missing (:error res)))))
@@ -231,10 +315,10 @@
                 (recur (rest keys-to-eval) new-ctx)))))))))
 
 (defn try-pages-data
-  "Pure: given a vector of matching pages (declared order) and a vector
-   of result-maps aligned to those pages, return the structure consumed
-   by the popup's Try-it pane."
-  [pages results-per-page]
+  "Pure: given a vector of matching pages (declared order), a vector
+   of result-maps aligned to those pages, and the full config, return
+   the structure consumed by the popup's Try-it pane."
+  [pages results-per-page config]
   (->> pages
        (map-indexed
          (fn [idx page]
@@ -244,7 +328,7 @@
               (mapv
                 (fn [f]
                   (let [kb        (-> f :trigger :keybind)
-                        msgs      (eval-flow page f results)]
+                        msgs      (eval-flow page f results config)]
                     {:name     (:name f)
                      :keybind  kb
                      :shadowed false
@@ -280,17 +364,16 @@
           (.then (fn [^js results-array]
                    (let [results (mapv #(js->clj % :keywordize-keys false)
                                        (array-seq results-array))
-                         data    (try-pages-data pages results)]
+                          data    (try-pages-data pages results config)]
                      (clj->js {:url url :matches data}))))))))
 
-(defn activate!
-  [tab-id flow-name]
+(defn ^:private activate-impl
+  [tab-id flow-name config]
   (-> js/chrome .-tabs
       (.get tab-id
             (fn [tab]
-              (let [url      (some-> tab .-url)
-                    config   @config/state
-                    pages    (config/pages-for-url config url)]
+              (let [url   (some-> tab .-url)
+                    pages (config/pages-for-url config url)]
                 (doseq [page pages]
                   (let [flows (filter #(= (name (:name %)) flow-name) (:flows page))]
                     (doseq [flow flows]
@@ -301,5 +384,13 @@
                            :inputs (compile-inputs (:inputs cfg))}
                           (fn [resp]
                             (let [results (some-> resp (.-results) (js->clj :keywordize-keys false))]
-                              (doseq [msg (eval-flow page flow results)]
+                              (doseq [msg (eval-flow page flow results config)]
                                 (send-to-tab! tab-id msg (fn [])))))))))))))))
+
+(defn activate!
+  "Execute a named flow against a tab. When `config` is supplied (e.g.
+   from the popup's draft), it is used instead of the persisted state."
+  ([tab-id flow-name]
+   (activate-impl tab-id flow-name @config/state))
+  ([tab-id flow-name config]
+   (activate-impl tab-id flow-name config)))

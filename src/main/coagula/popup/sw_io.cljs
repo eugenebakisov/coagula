@@ -29,9 +29,12 @@
   (send! {:type "try" :tabId tab-id :url url :config config}))
 
 (defn run-flow!
-  "Trigger a flow for a specific tab."
-  [tab-id flow-name]
-  (send! {:type "run-flow" :tabId tab-id :flow (name flow-name)}))
+  "Trigger a flow for a specific tab. When `config` (an EDN string) is
+   supplied, the SW uses it instead of the persisted grimoire -- this
+   lets the popup run the draft the user is currently editing."
+  [tab-id flow-name config]
+  (send! (cond-> {:type "run-flow" :tabId tab-id :flow (name flow-name)}
+           config (assoc :config config))))
 
 (defn active-tab!
   "Promise resolving to {:id N :url \"...\"} for the active tab in the

@@ -339,6 +339,16 @@
     setInterval(check, 500);
   }
 
+  // ---- Re-register keybinds when config changes in storage -------------
+
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && changes.grimoire) {
+      registerKeybinds().catch(err =>
+        console.warn("[coagula] keybind refresh after config change failed:", err)
+      );
+    }
+  });
+
   // ---- Boot -------------------------------------------------------------
 
   onUrlChange((newUrl) => {

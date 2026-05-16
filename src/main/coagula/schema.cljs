@@ -49,7 +49,18 @@
     [:split :keyword]
     [:separator :string]]
    [:map {:closed true}
-    [:template :string]]])
+     [:template :string]]
+   [:map {:closed true}
+     [:config_lookup [:vector [:or :string :keyword]]]]
+   [:map {:closed true}
+     [:config_keys [:vector [:or :string :keyword]]]]
+   [:map {:closed true}
+     [:upcase :keyword]]
+   [:map {:closed true}
+     [:downcase :keyword]]
+   [:map {:closed true}
+     [:filter :keyword]
+     [:prefix-of :keyword]]])
 
 (def Output
   [:or
@@ -84,7 +95,7 @@
    [:flows [:vector {:min 1} Flow]]])
 
 (def Config
-  [:map {:closed true}
+  [:map
    [:pages [:vector Page]]])
 
 (defn valid?

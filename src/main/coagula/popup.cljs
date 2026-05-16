@@ -89,7 +89,7 @@
                 (swap! popup-state st/set-config  pretty)))))
 
 (defn- on-run-flow [tab-id flow-name]
-  (sw/run-flow! tab-id flow-name))
+  (sw/run-flow! tab-id flow-name (:config @popup-state)))
 
 (defn- on-add-page-scaffold []
   (let [{:keys [tab config]} @popup-state
