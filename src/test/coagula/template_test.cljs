@@ -4,7 +4,7 @@
 
 (deftest render-if-else
   (testing "truthy renders true block"
-    (let [{:keys [ok]} (t/render "A{% if x %}B{% else %}C{% endif %}D" {:x "hi"})]
+    (let [{:keys [ok]} (t/render "A{% if x %}B{% else %}\nC{% endif %}D" {:x "hi"})]
       (is (= "ABD" ok))))
   (testing "falsy renders false block"
     (let [{:keys [ok]} (t/render "A{% if x %}B{% else %}C{% endif %}D" {:x nil})]
